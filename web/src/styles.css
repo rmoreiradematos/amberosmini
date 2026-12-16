@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens (per Amber's stack doc): Inter + DM Sans, Lucide icons, 8px corners,
+ * white cards with hairline rules and no gray fills, brand-950 primary,
+ * violet reserved for AI. Status colors sampled from the AmberOS product UI.
+ */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Inter", ui-sans-serif, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --color-ink: #18191e;
+  --color-muted: #5b5c61;
+  --color-faint: #9a9ca3;
+  --color-line: #e9eaed;
+  --color-edge: #e2e3e8; /* panel borders */
+  --color-rail: #f4f4f4;
+  --color-group: #f5f5f5;
+  --color-select: #e9f1fb;
+  --color-select-bar: #2f62cf;
+  --color-chip: #efeef1;
+  --color-canvas: #ffffff;
+  --color-frame: #f3f3f3;
+  --color-hover: #f7f7f8;
+
+  --color-brand: #111013; /* amber-brand-950 */
+  --color-brand-soft: #f1f0f2;
+  --color-ai: #6d28d9; /* amber-violet-700: AI and Amber-branded elements only */
+  --color-ai-soft: #f3eefe;
+
+  --color-st-new-bg: #e9eefb;
+  --color-st-new: #244dab;
+  --color-st-progress-bg: #faf0e1;
+  --color-st-progress: #734e20;
+  --color-st-done-bg: #e4f2e8;
+  --color-st-done: #225a45;
+  --color-st-neutral-bg: #ecebee;
+  --color-st-neutral: #37383d;
+  --color-st-risk-bg: #fdecec;
+  --color-st-risk: #a3271f;
+  --color-st-plan-bg: #e9e5f8;
+  --color-st-plan: #5a4c96;
+  --color-today: #2563eb;
+}
+
+html, body, #root { height: 100%; }
+body { @apply bg-frame text-ink antialiased; font-feature-settings: "cv11", "ss01"; }
+h1, h2, h3, .font-display { font-family: var(--font-display); letter-spacing: -0.011em; }
+.num { font-variant-numeric: tabular-nums; }
+.scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: #dcdde2; border-radius: 8px; }
+@keyframes pulse-dot { 0%, 100% { opacity: 1 } 50% { opacity: .35 } }
+.pulse-dot { animation: pulse-dot 1.2s ease-in-out infinite; }

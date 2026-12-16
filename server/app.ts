@@ -1,0 +1,75 @@
+import { zValidator } from "@hono/zod-validator";
+import { sql } from "drizzle-orm";
+import { Hono } from "hono";
+import { serve } from "inngest/hono";
+import { z } from "zod";
+import { db } from "./db/client";
+import { inngest } from "./inngest/client";
+import { functions } from "./inngest/functions";
+import * as assistant from "./modules/assistant";
+import * as catalog from "./modules/catalog";
+import * as suppliers from "./modules/suppliers";
+import { parseCsv, tablePdf } from "./platform/pdf";
+
+const moduleParam = (raw: string | undefined) => (raw && (assistant.navigate.MODULES as readonly string[]).includes(raw) ? (raw as assistant.navigate.Module) : undefined);
+
+/** The HTTP surface. Modules hold the logic; routes only validate input and shape output. */
+export function createApp() {
+  const api = new Hono()
+    .get("/health", async (c) => {
+      await db().execute(sql`select 1`);
+      return c.json({ ok: true });
+    })
+    .post("/system/ping", async (c) => {
+      const { ids } = await inngest.send({ name: "system/ping", data: {} });
+      return c.json({ eventId: ids[0] }, 202);
+    })
+
+    // Catalog and suppliers
+    .get("/products", zValidator("query", z.object({ q: z.string().default("") })), async (c) => {
+      const { q } = c.req.valid("query");
+      return c.json({ rows: await catalog.search(q, 200), total: await catalog.count() });
+    })
+    .get("/suppliers", async (c) => c.json(await suppliers.list()))
+
+    // ⌘K
+    .get("/navigate", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {
+      const { q, module } = c.req.valid("query");
+      const r = await assistant.navigate.search(q, moduleParam(module));
+      return c.json({ results: r.results, decided: r.decided, blocked: r.blocked && !r.blocked.ok ? r.blocked.message : null, modules: assistant.navigate.MODULES });
+    })
+    .get("/navigate/ai", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {
+      const { q, module } = c.req.valid("query");
+      return c.json({ pick: await assistant.navigate.modelPick(q, moduleParam(module)) });
+    })
+
+    // Chief of Staff
+    .get("/assistant/threads", async (c) => c.json(await assistant.agent.listThreads()))
+    .get("/assistant/threads/:id", async (c) => c.json(await assistant.agent.messages(c.req.param("id"))))
+    .post("/assistant/messages", zValidator("json", z.object({ threadId: z.string().nullish(), text: z.string().min(1).max(2000) })), async (c) => {
+      const { threadId, text } = c.req.valid("json");
+      return c.json(await assistant.agent.send(threadId ?? null, text));
+    })
+    .get("/assistant/files/:id", async (c) => {
+      const f = await assistant.agent.getFile(c.req.param("id"));
+      if (!f) return c.json({ error: "file not found" }, 404);
+      c.header("Content-Type", "text/csv; charset=utf-8");
+      c.header("Content-Disposition", `attachment; filename="${f.name}"`);
+      return c.body(f.content);
+    })
+    .get("/assistant/files/:id/pdf", async (c) => {
+      const f = await assistant.agent.getFile(c.req.param("id"));
+      if (!f) return c.json({ error: "file not found" }, 404);
+      const [columns = [], ...rows] = parseCsv(f.content);
+      c.header("Content-Type", "application/pdf");
+      c.header("Content-Disposition", `attachment; filename="${f.name.replace(/\.csv$/, "")}.pdf"`);
+      return c.body(new Uint8Array(tablePdf(f.name.replace(/\.csv$/, ""), `${rows.length} rows`, columns, rows)));
+    });
+
+  return new Hono()
+    .on(["GET", "POST", "PUT"], "/api/inngest", serve({ client: inngest, functions }))
+    .route("/api", api)
+    .onError((err, c) => c.json({ error: err.message }, 500));
+}
+
+export type AppType = ReturnType<typeof createApp>;

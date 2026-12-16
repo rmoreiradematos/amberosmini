@@ -1,0 +1,95 @@
+# Decisions
+
+Short architecture decision records. Each one states the decision, why, what it costs, and what would make us revisit it. Drafts until the feature they describe is built.
+
+## ADR-001 Deterministic parser first, model as a fallback for headers
+
+**Decision.** Parse XLSX with code: resolve merged cells, find the header row by scoring cells against a multilingual dictionary, detect the tier layout, then run plausibility checks. Ask a model only to map headers the dictionary does not recognise, and validate its answer with the same checks.
+
+**Why.** The reviewers will use an unseen file. A pure model extraction is hard to test, can silently invent numbers, and costs a call per upload. A deterministic parser is testable line by line, and the checks catch what headers get wrong (quotation_4 labels quantities as unit prices).
+
+**Cost.** More code than "send the sheet to a model". Unusual layouts the dictionary misses depend on the fallback.
+
+**Revisit when.** Files arrive as PDFs or images, or the share of uploads needing the fallback grows past a few percent.
+
+## ADR-002 Brand-scoped SKU matching with explicit outcomes
+
+**Decision.** Match exact → normalised (confusable characters fixed by position: letters in the family prefix and colour code, digits in the number; zero padding) → fuzzy candidates within the uploading brand only. Every line gets `exact | corrected | ambiguous | unmatched`, a confidence and a reason. Ambiguous and unmatched lines require a person before negotiating.
+
+**Why.** The catalog is the source of truth. A wrong match negotiates the wrong product and ends up on a PO. Telling the user "we corrected `0PP027` to `OPP027`" is cheap; a silent wrong guess is expensive.
+
+**Cost.** One extra review step for messy files.
+
+## ADR-003 Inngest for the negotiation, one step per agent turn
+
+**Decision.** The negotiation is a single Inngest function keyed by negotiation id. Each agent turn is `step.run`; the curveball is an event the function waits for (`step.waitForEvent`) after round 1.
+
+**Why.** The curveball requirement says "re-evaluate without restarting". With durable steps, completed turns are memoised: a new event or a retry continues from the current state. It also gives retries, per-negotiation concurrency and a run timeline for free, and matches how Amber runs its agents.
+
+**Cost.** One more process in development (the Inngest dev server, in Docker). Steps must be deterministic around non-step code.
+
+**Revisit when.** Never for this scope; Trigger.dev is the known alternative.
+
+## ADR-004 Mastra for agents; structured offers through tools
+
+**Decision.** Brand and supplier agents are Mastra agents. They talk in natural language, but every offer is submitted through a Zod-validated tool (`submit_offer`, `counter_offer`), so the system reads numbers from structured data, never from prose.
+
+**Why.** "Agents propose, code decides." Prices, totals and the winner must be reproducible and auditable. Mastra keeps prompts, tools and model choice in one place and runs inside Inngest steps.
+
+**Cost.** A framework to learn and explain.
+
+## ADR-005 Deterministic scoring, model-written explanation
+
+**Decision.** The winner comes from a scoring function over landed cost, quality, lead time and payment-terms cash impact, with weights and hard constraints derived from the user's note (and shown back to them). The brand agent then explains the result using the numbers it is given.
+
+**Why.** Same inputs, same recommendation; a reviewer can trace why. The model adds the narrative, not the decision.
+
+## ADR-006 Converting to a PO is an idempotent command with post-commit events
+
+**Decision.** `POST /negotiations/:id/purchase-orders` requires an `Idempotency-Key`. In one transaction it locks the negotiation, snapshots the agreed terms into PO rows (one PO per awarded supplier), marks the negotiation `converted` and writes an outbox row. An Inngest function consumes the event to notify the supplier and schedule payment milestones.
+
+**Why.** A double click, a retry or two tabs must not create two POs. Downstream effects must not fire if the transaction rolls back, and must not be lost if the process dies after commit.
+
+**Cost.** An outbox table and a relay, which is more than calling `inngest.send` after commit.
+
+## ADR-007 Model is configuration; tests run on a fake model
+
+**Decision.** Models are chosen by environment (`MODEL_BRAND`, `MODEL_SUPPLIER`, `MODEL_PARSER`) through Mastra's provider seam: Anthropic by default, Gemini as an alternative. Tests use a deterministic fake model.
+
+**Why.** Reviewers can run it with whichever key they have; CI needs no network and costs nothing; the brand agent can use a stronger model than the supplier agents.
+
+## ADR-008 Postgres with Drizzle, one schema per module
+
+**Decision.** Postgres in Docker for development, Drizzle schemas as the source of truth, migrations generated and committed. Each module's tables live in its own Postgres schema (`catalog`, `quotes`, `negotiation`, `purchasing`).
+
+**Why.** Separate schemas make module ownership visible in the database, not only in folders, and keep a later split cheap.
+
+**Revisit when.** A module needs to scale independently; then the schema is already the seam.
+
+## ADR-009 Chief of Staff and ⌘K: rules first, read-only tools, registry-minted links
+
+**Decision.** One chat (the Chief of Staff) and one search box (⌘K) sit over every module. Both run a deterministic path first: ⌘K scores pages and records by keywords and only asks a model when no match is clearly ahead; the Chief of Staff plans tools by keywords when no model is configured. A guard refuses prompt injection and off-topic text before any model sees it. Tools are read-only and every number comes from the records; the model may pick tools and rephrase the opening sentences, never compute. Every ⌘K destination is minted from a page registry or a record id and checked against an allowlist.
+
+**Why.** Most of what people type is a page, a record or a filter: a match answers in milliseconds, for free, the same way every time. A model call is cost, latency and a point of failure, so it has to earn its place. Read-only tools and registry-minted URLs mean that even a fooled model can't change data or send someone to an arbitrary link.
+
+**Cost.** Keyword lists to maintain per module; the guard is a first barrier, not the protection (that is the read-only design).
+
+**Revisit when.** The tool list grows past what a keyword planner handles well; then the model plans by default and the rules become the fallback.
+
+## ADR-010 A small software factory: card in, reviewed commit out
+
+**Decision.** Build features through a local factory (`factory/`): a card (a page in a Notion database) moved to To Do is implemented by Claude Code headless in its own git worktree, checked with `bun run check`, reviewed by a second agent that answers in JSON, committed on a branch and reported on the card, with the final report appended to the page, so the board is also the build log. AmberCop records each failure by kind and promotes a kind seen on two cards to a rule in every future prompt. See [factory/README.md](../factory/README.md).
+
+**Why.** It is how Amber builds, and it makes the use of AI auditable: every change has a ticket, a passing suite, a review and a cost. The guard rails answer the known failure modes: an allowlist instead of open permissions, no commits by agents, worktrees instead of the main checkout, and existing tests that change are flagged on the card.
+
+**Cost.** Setup (a Notion integration, Claude Code) and slower than coding by hand for tiny changes. One worker only.
+
+**Revisit when.** Cards wait in To Do: add workers with a lock per module and a merge queue.
+
+## ADR-011: A preview environment per card in Review
+
+**Context.** A reviewer reading a diff can't tell whether the negotiation screen actually works. Feature environments are how a team tests a change before merging it.
+
+**Decision.** When the factory moves a card to Review it also starts the app from the card's worktree on its own ports (web 5173+10n, API 3000+10n, Inngest 8288+10n), with its own database created in the same Postgres and seeded from the fixtures. The link goes in the card. The factory stops the preview and drops its database when the card leaves Review. Slots are capped (default 3); the oldest preview gives way.
+
+**Consequences.** Everything runs on the developer's machine, so there is nothing to deploy and nothing leaves it; the cost is memory (each preview is three processes). Moving to cloud previews later means one more runtime behind the same `PreviewRuntime` interface.

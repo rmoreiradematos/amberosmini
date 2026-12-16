@@ -1,0 +1,87 @@
+# The software factory
+
+Move a card from **Triage** to **To Do**. A few minutes later it lands in **Review** as a commit on its own branch: written by an agent, checked by the test suite, reviewed by a second agent. You review the diff and merge. If something goes wrong it lands in **Blocked** with the reason.
+
+The board is a **Notion database**. Each card is a page: its body is the spec, the factory comments on progress, and its final report is appended to the page, so every feature documents how it was built.
+
+Inspired by how Amber builds (AmberFactory: ticket in, reviewed change out; AmberCop: learn from repeated mistakes), scaled down to one laptop.
+
+## What happens to a card
+
+```
+To Do ─▶ Doing ─▶ worktree + branch card/<id>-<title>
+                   │
+                   ├─ 1. Coder agent (Claude Code, headless) implements the card
+                   ├─ 2. bun run check  ── fails? the output goes back to the coder (2 rounds)
+                   ├─ 3. Reviewer agent returns JSON findings ── blocking? one fix round, review again
+                   ├─ 4. Commit on the branch, report on the card
+                   ▼
+                 Review   (or Blocked, with the reason and the work so far)
+```
+
+- **One card at a time**, top of To Do first.
+- **Your checkout is never touched.** Each card gets a git worktree in `../amberosmini-worktrees/`, sharing `node_modules` and the gitignored challenge files in `fixtures/` with the main checkout (as links).
+- **The agents can't commit, push, install or reach the network.** Claude Code runs in `dontAsk` mode with an allowlist: read, edit, write, search, `bun run check`, `bun test …`, `bunx drizzle-kit generate …`, `git diff/status`. Anything else is refused, not prompted. The factory commits; you merge.
+- **Edited existing tests are flagged on the card** even if the reviewer misses it, because "the agent rewrote the test until it passed" is the classic failure.
+- **The report**, appended to the card's page: the coder's summary, checks, reviewer verdict and nits, changed files, how to review and merge, and the estimated cost.
+
+## Preview environments
+
+When a card reaches Review, the factory starts the whole app from the card's branch so you can click through it before merging: its own ports, its own Postgres database (seeded with the catalog) and its own Inngest dev server. The link goes in the card's report and comment.
+
+| Slot | Web | API | Inngest |
+|---|---|---|---|
+| 1 | http://localhost:5183 | :3010 | http://localhost:8298 |
+| 2 | http://localhost:5193 | :3020 | http://localhost:8308 |
+| 3 | http://localhost:5203 | :3030 | http://localhost:8318 |
+
+- A preview stops when its card leaves Review (Done, To Do, Blocked) and its database is dropped.
+- With every slot taken, the oldest preview makes room and its card gets a comment.
+- `bun run factory:previews` lists them; `bun run factory:previews --stop-previews` stops them all. Logs are in `.factory/previews/`.
+- `FACTORY_PREVIEWS=false` turns them off; `FACTORY_PREVIEW_SLOTS` (1–9, default 3) sets how many run at once.
+- Needs Postgres up (`bun run db:up`). Previews use the models in `.env`, so they stay free while those are `fake`.
+
+## Documentation in Notion
+
+`bun run docs:sync` mirrors `README.md`, `docs/PLAN.md`, `docs/DECISIONS.md` and this file into pages under the parent page (Overview, Plan, Decisions, Software factory). The repo stays the source of truth; run it after changing the docs.
+
+## AmberCop
+
+Every failed check and every blocking review finding is recorded as an incident with a signature: the kind of mistake (`typecheck`, `failing-test`, `rewrote-test`, `missing-test`, `boundary-violation`, `scope-creep`, `missing-migration`…). When the same signature appears on a **second card**, it becomes a rule, the card gets a 🚓 comment, and the rule is added to every coder prompt from then on.
+
+```bash
+bun run factory:rules     # what it has learned
+```
+
+Incidents and rules live in `.factory/` (gitignored).
+
+## Setup
+
+1. **A database** with a title property and a **Status** property, of type Status or Select, with the options `Triage`, `To Do`, `Doing`, `Review`, `Blocked`, `Done`, shown as a Board grouped by Status. (Ours is the "Factory board" inside the "AmberOS mini" page.)
+2. **An internal integration** at https://www.notion.so/profile/integrations: New integration → copy the token. Under Capabilities, enable read, update and insert content, and read and insert comments.
+3. **Share the parent page with it**: on "AmberOS mini", ⋯ → Connections → add the integration. The board and the doc pages inherit access. Without this the API sees nothing.
+4. **`.env`**: `NOTION_TOKEN`, `NOTION_DATABASE` (the board's link or id) and `NOTION_DOCS_PAGE` (the parent page's link).
+
+- **Claude Code** installed and signed in (`claude`, then `/login`). The factory uses your subscription's limits.
+- **A git repo with a commit on `main`**: the worktrees branch from it.
+
+```bash
+bun run factory           # watch the board
+bun run factory:once      # process what's in To Do now, then exit
+```
+
+## Writing a card the factory does well
+
+The description is the spec. Say what should be true when it's done, and how to check it:
+
+> **Match quoted SKUs to the catalog**
+> Given a raw SKU from a quotation, return exact / corrected / ambiguous / unmatched with candidates and a reason (ADR-002).
+> Done when: tests cover `0PP027 → OPP027`, `EKA03 → EKA003`, `AP004-GLW-28 → ambiguous`, `AQ009-0BS-XS → unmatched`.
+
+Write the spec in the page body: headings, bullets and checklists all reach the agent. Small cards beat big ones: one module, one behaviour, one test file.
+
+## Limits, on purpose
+
+- Polls the board every 20 s instead of using webhooks, so it needs no public URL.
+- No pull requests: the branch is the hand-off. Moving a card to Done doesn't merge or delete anything; `git worktree remove` cleans up.
+- One worker. Parallel cards would need a lock per module and a merge queue; not worth it at this size.
