@@ -117,3 +117,11 @@ Short architecture decision records. Each one states the decision, why, what it 
 **Decision.** Each finished stage is recorded. A usage limit pauses the card in Doing, the factory waits for the reset, and resumes from the stage that was running, continuing the same Claude Code session when the build was interrupted.
 
 **Consequences.** No work is lost or paid for twice, and nothing needs a person to restart it.
+
+## ADR-015: A schema change without its migration fails the check
+
+**Context.** Tests run on PGlite and migrate from scratch, so a change to a `server/modules/*/schema.ts` without its migration passes every test and then breaks the real Postgres, which only gets the committed migrations.
+
+**Decision.** `bun run check` runs `bun run db:drift` (`scripts/db-drift.ts`). It copies `drizzle/` into a temporary folder and runs `drizzle-kit generate` there with the repo's own config. If a migration comes out, the check fails and names the schema files that drifted, mapping each statement to the module whose `pgSchema(...)` it acts on, with the SQL that was missing. If drizzle-kit fails or would ask a question (a rename), the check fails too. The committed `drizzle/` folder is never touched; the fix is `bun run db:generate` and committing the migration with the schema change.
+
+**Consequences.** Drift is caught on the card that caused it, without a database. Each check costs one drizzle-kit run (about a second). It trusts drizzle-kit's snapshots in `drizzle/meta`: a hand-edited migration that doesn't match its snapshot isn't caught here.
