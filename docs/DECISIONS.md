@@ -1,6 +1,35 @@
 # Decisions
 
-Short architecture decision records. Each one states the decision, why, what it costs, and what would make us revisit it. Drafts until the feature they describe is built.
+Short architecture decision records. Each one states the decision, why, what it costs, and what would make us revisit it.
+
+## Shipped stages and ADRs
+
+Build order follows [PLAN.md](./PLAN.md#stages). The table ties each shipped stage to the ADRs that govern it.
+
+| Stage | Capability | ADRs |
+|-------|------------|------|
+| 0 | Shell, Postgres, Inngest, Mastra in a step, Chief of Staff / ⌘K over catalog | ADR-007, ADR-008, ADR-009, ADR-010 |
+| 1 | Brand-scoped SKU matcher | ADR-002 |
+| 2 | XLSX parser (grid, headers, tiers, swap detection) | ADR-001, ADR-007 |
+| 3 | Upload, review UI, guidance note | ADR-001, ADR-002 |
+| 4 | Supplier personas, brand agent, Inngest negotiation workflow | ADR-003, ADR-004, ADR-007 |
+| 5 | Curveball without restart, scoring, explanation | ADR-003, ADR-005 |
+| 6 | Idempotent PO conversion, list, post-commit events | ADR-006 |
+| 7 | Factory previews, PR flow, smoke / golden-path E2E, docs | ADR-011–019 |
+
+Factory-only stages (parallel cards, merge-time migrations) apply to every schema-changing card: ADR-015, ADR-016, ADR-017.
+
+## Migration story (shipped)
+
+Early cards committed `drizzle/*` on the same branch as schema edits. Parallel cards then fought over `0001_*.sql` and `_journal.json`, and PGlite tests could pass while real Postgres drifted because a migration was missing or numbered wrong.
+
+The shipped fix is three ADRs that work together:
+
+1. **ADR-015 (drift)** — `bun run check` runs `db:drift`: copy `drizzle/` to a temp dir, run `drizzle-kit generate`, fail if new SQL appears and point at the `server/modules/*/schema.ts` files that drifted. Card branches do not commit the generated folder; the factory generates migrations temporarily for tests via `withPendingMigration`, then reverts before commit.
+2. **ADR-017 (merge-time generate)** — `bun run factory:merge <branch>` rebases the card on `main`, drops stale migration files on the branch, generates the next numbered migration, runs `bun run check`, commits the migration, and merges with `--no-ff`. Card diffs show schema only; SQL lands on `main` in one place.
+3. **ADR-016 (fresh base)** — Each card fetches `origin/main` and starts from it (rebase or recreate stale branches) so merge always sees the latest journal and snapshots.
+
+Previews (ADR-011) migrate and seed from `main`, then apply the card's pending schema in-process so the UI is exercised against existing data before merge.
 
 ## ADR-001 Deterministic parser first, model as a fallback for headers
 
@@ -126,6 +155,14 @@ Short architecture decision records. Each one states the decision, why, what it 
 
 **Consequences.** Drift is caught on the card that caused it, without a database. Each check costs one drizzle-kit run (about a second). It trusts drizzle-kit's snapshots in `drizzle/meta`: a hand-edited migration that doesn't match its snapshot isn't caught here.
 
+## ADR-016: Cards start from the remote's main, and stale branches start over
+
+**Context.** Cards were built from the local `main`. After pull requests were merged on GitHub, new cards didn't see them until someone pulled, and branches left by interrupted runs kept an old base.
+
+**Decision.** The factory fetches `origin/main` before each card and starts the card from it. A card branch with no commits of its own is recreated from that base. A branch with commits that is behind the base is rebased onto it when the card starts (or starts over); a rebase conflict blocks the card. A card resumed after a usage-limit pause keeps its worktree as it was (`fresh: false`). Diffs compare with the fork point.
+
+**Consequences.** Nobody has to pull, rebase card branches, or clean worktrees by hand for the factory. Uncommitted leftovers of a failed run are discarded when its card starts over, which is the point: they were built on an old base. Rebases that conflict surface as Blocked so the coder can fix on retry.
+
 ## ADR-017: Migrations are generated at merge time, not on card branches
 
 **Context.** Two cards built in parallel would both run `drizzle-kit generate` and claim `0001_*.sql`, fighting over `drizzle/meta/_journal.json`. Reviewers also blocked cards for "missing migration" when the schema changed but `drizzle/` was empty on purpose.
@@ -134,10 +171,18 @@ Short architecture decision records. Each one states the decision, why, what it 
 
 **Consequences.** Parallel cards never collide on migration numbers. Humans merge through one command that owns numbering and drift. Card diffs show schema only; the SQL lands on `main` at merge.
 
-## ADR-016: Cards start from the remote's main, and stale branches start over
+## ADR-018: Playwright smoke against the preview URL
 
-**Context.** Cards were built from the local `main`. After pull requests were merged on GitHub, new cards didn't see them until someone pulled, and branches left by interrupted runs kept an old base.
+**Context.** A preview that boots is not proof the UI works. Cursor cloud agents and CI need one address (`PREVIEW_URL`) rather than knowing which factory slot a card landed on. The full upload→PO path needs more time than every Review card should pay.
 
-**Decision.** The factory fetches `origin/main` before each card and starts the card from it. A card branch with no commits of its own is recreated from that base. A branch with commits that is behind the base is rebased onto it when the card starts (or starts over); a rebase conflict blocks the card. A card resumed after a usage-limit pause keeps its worktree as it was (`fresh: false`). Diffs compare with the fork point.
+**Decision.** After a card's local preview is up, the factory runs `e2e/smoke.spec.ts` with `PREVIEW_URL` set to that preview's web URL (`FACTORY_E2E`, default on). The same suite runs by hand or in CI as `PREVIEW_URL=<url> bun run e2e` against a factory preview, `bun dev`, or a tunnel. Smoke failure is recorded on the card; it does not Block the card (the human still has the preview link). Cloud preview hosts stay behind the existing `PreviewRuntime` interface (ADR-011).
 
-**Consequences.** Nobody has to pull, rebase card branches, or clean worktrees by hand for the factory. Uncommitted leftovers of a failed run are discarded when its card starts over, which is the point: they were built on an old base. Rebases that conflict surface as Blocked so the coder can fix on retry.
+**Consequences.** Every Review card gets a cheap browser signal without inventing a second test stack. Agents and CI share one env var. Expanding smoke into the full E2E path is additive under `e2e/`.
+
+## ADR-019: Golden-path browser test with fake models
+
+**Context.** Stage 7 needs confidence the quotations → negotiation → PO loop works in a real browser. Module tests already cover parser, matcher, Inngest workflow and idempotent conversion with the fake model; they do not click the review UI or wait for `step.waitForEvent`.
+
+**Decision.** One Playwright spec (`e2e/upload-to-po.spec.ts` when present) drives the happy path: upload `quotation_3.xlsx` (ambiguous SKU + unmatched line), resolve and exclude on the review screen, start negotiation, send the Supplier 2 60% curveball, convert to PO, assert the PO list. Run with `MODEL_*=fake` and a live stack (`bun dev` or `PREVIEW_URL`). Use `bun run e2e:install` once for Chromium.
+
+**Consequences.** The test is slow and environment-dependent compared to `bun run check`, so it complements rather than replaces unit tests. It encodes the acceptance path from [BACKLOG.md](./BACKLOG.md) and catches wiring regressions between UI routes and the API.
