@@ -1,6 +1,6 @@
 import { asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { sendEvent } from "../../inngest/client";
+import { INNGEST_REQUIRED_MESSAGE, inngestWorkflowAvailable, sendEvent } from "../../inngest/client";
 import type { BaselineLine, Offer } from "./offer";
 import type { SupplierId } from "./personas";
 import { negotiationMessages, negotiationOffers, negotiations, type NegotiationStatus, type Speaker } from "./schema";
@@ -114,6 +114,9 @@ export async function create(opts: {
   emit?: boolean;
 }): Promise<NegotiationSummary> {
   if (!opts.baseline.length) throw new Error("baseline must include at least one line");
+  if (opts.emit !== false && !inngestWorkflowAvailable()) {
+    throw Object.assign(new Error(INNGEST_REQUIRED_MESSAGE), { status: 503 });
+  }
   const negotiationId = id();
   const now = new Date();
   await db().insert(negotiations).values({
@@ -231,6 +234,7 @@ export async function reportCapacityChange(opts: {
     err.status = 404;
     throw err;
   }
+  if (!inngestWorkflowAvailable()) throw Object.assign(new Error(INNGEST_REQUIRED_MESSAGE), { status: 503 });
   await sendEvent({
     name: "negotiation/capacity-changed",
     data: {

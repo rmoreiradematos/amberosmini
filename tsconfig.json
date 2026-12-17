@@ -13,5 +13,5 @@
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "noEmit": true
   },
-  "include": ["server", "web/src", "tests", "scripts", "factory", "drizzle.config.ts"]
+  "include": ["server", "src", "web/src", "tests", "scripts", "factory", "drizzle.config.ts"]
 }

@@ -4,6 +4,16 @@ import { env } from "../env";
 /** One Inngest app for the whole monolith. Functions live next to the module that owns them. */
 export const inngest = new Inngest({ id: "amberosmini", isDev: env.INNGEST_DEV });
 
+/** Shown when the host has no Inngest dev server and no Inngest event key. */
+export const INNGEST_REQUIRED_MESSAGE =
+  "The negotiation workflow needs Inngest. Upload, catalog match, and quotation review still work.";
+
+/** Local dev talks to the Inngest dev server. A hosted app needs INNGEST_EVENT_KEY. */
+export function inngestWorkflowAvailable(): boolean {
+  if (env.INNGEST_DEV) return true;
+  return (process.env.INNGEST_EVENT_KEY?.trim() ?? "") !== "";
+}
+
 type SendEvent = (payload: Parameters<typeof inngest.send>[0]) => ReturnType<typeof inngest.send>;
 
 const realSend: SendEvent = (payload) => inngest.send(payload);
