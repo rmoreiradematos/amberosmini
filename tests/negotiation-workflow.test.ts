@@ -118,12 +118,19 @@ describe("negotiation/started Inngest workflow", () => {
     // Agent turns each get their own step.run (plus load/complete bookkeeping steps).
     // Inngest hashes step ids in `state`; assert human-readable ids via step.run spies.
     const stepIds = (ctx.step.run as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => c[0]);
+    // Agent and persist are separate step.runs so a crash after the DB write
+    // cannot re-run the model and duplicate offers on retry.
     expect(stepIds.filter((id) => String(id).startsWith("round-"))).toEqual([
-      "round-1-supplier-sup_1",
-      "round-1-supplier-sup_2",
-      "round-1-supplier-sup_3",
-      "round-1-brand-counter",
-      "round-2-supplier-sup_3",
+      "round-1-supplier-sup_1-agent",
+      "round-1-supplier-sup_1-persist",
+      "round-1-supplier-sup_2-agent",
+      "round-1-supplier-sup_2-persist",
+      "round-1-supplier-sup_3-agent",
+      "round-1-supplier-sup_3-persist",
+      "round-1-brand-counter-agent",
+      "round-1-brand-counter-persist",
+      "round-2-supplier-sup_3-agent",
+      "round-2-supplier-sup_3-persist",
     ]);
     expect(stepIds).toContain("load-negotiation");
     expect(stepIds).toContain("mark-completed");

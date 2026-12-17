@@ -105,10 +105,20 @@ export async function create(opts: {
     updatedAt: now,
   });
   if (opts.emit !== false) {
-    // Fire-and-forget: unit tests have no Inngest server; the row is enough and
-    // the workflow is driven by @inngest/test. In `bun dev` the send reaches the
-    // self-hosted Inngest process and the run shows one step per agent turn.
-    void inngest.send({ name: "negotiation/started", data: { negotiationId } }).catch(() => undefined);
+    // Await the emit: swallowing a failed send would leave the row forever
+    // `pending` with no workflow. Tests pass `emit: false` and drive Inngest
+    // themselves via @inngest/test.
+    try {
+      await inngest.send({ name: "negotiation/started", data: { negotiationId } });
+    } catch (e) {
+      await setStatus(negotiationId, "failed");
+      await appendMessage({
+        negotiationId,
+        speaker: "system",
+        body: `Failed to start workflow: ${(e as Error).message}`,
+      });
+      throw e;
+    }
   }
   return (await summary(negotiationId))!;
 }

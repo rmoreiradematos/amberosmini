@@ -188,8 +188,12 @@ export async function negotiate(opts: {
     prompt: "Counter the supplier that best fits the guidance. Honour the guidance note.",
   });
 
+  const counterId = brandCounter.supplierId;
+  if (counterId !== "sup_1" && counterId !== "sup_2" && counterId !== "sup_3") {
+    throw new Error(`unknown supplierId from brand turn: ${counterId}`);
+  }
   const concession = await runSupplierTurn({
-    supplierId: brandCounter.supplierId as SupplierId,
+    supplierId: counterId,
     baseline: opts.baseline,
     prompt: `The brand countered:\n${JSON.stringify(brandCounter)}\nSubmit your revised offer.`,
   });

@@ -5,16 +5,23 @@ import {
   runBrandTurn,
   runSupplierTurn,
   setStatus,
+  type Offer,
   type SupplierId,
 } from "../modules/negotiation";
 import { inngest } from "./client";
 
 const SUPPLIERS: SupplierId[] = ["sup_1", "sup_2", "sup_3"];
 
+function asSupplierId(id: string): SupplierId {
+  if (id === "sup_1" || id === "sup_2" || id === "sup_3") return id;
+  throw new Error(`unknown supplierId from brand turn: ${id}`);
+}
+
 /**
  * Durable negotiation (ADR-003): one Inngest function per negotiation id;
  * every agent turn is its own `step.run` so retries resume from the last turn.
- * Non-agent bookkeeping is also stepped so memoised replays do not double-write.
+ * Persist steps are separate from agent steps so a crash after the DB write
+ * cannot re-run the agent and duplicate offers on retry.
  */
 export const runNegotiation = inngest.createFunction(
   {
@@ -38,23 +45,24 @@ export const runNegotiation = inngest.createFunction(
       return { baseline: row.baseline, guidanceNote: row.guidanceNote };
     });
 
-    const openings: Awaited<ReturnType<typeof runSupplierTurn>>[] = [];
+    const openings: Offer[] = [];
     for (const supplierId of SUPPLIERS) {
-      const offer = await step.run(`round-1-supplier-${supplierId}`, async () => {
-        const o = await runSupplierTurn({
+      const offer = await step.run(`round-1-supplier-${supplierId}-agent`, async () =>
+        runSupplierTurn({
           supplierId,
           baseline: loaded.baseline,
           prompt: "Submit your opening offer for these lines.",
-        });
+        }),
+      );
+      await step.run(`round-1-supplier-${supplierId}-persist`, async () => {
         await appendOffer({
           negotiationId,
           supplierId,
           speaker: "supplier",
           round: 1,
-          offer: o,
-          message: o.message ?? `${supplierId} opening offer`,
+          offer,
+          message: offer.message ?? `${supplierId} opening offer`,
         });
-        return o;
       });
       openings.push(offer);
     }
@@ -68,30 +76,34 @@ export const runNegotiation = inngest.createFunction(
       return { ok: false, negotiationId, status: "failed" as const };
     }
 
-    const brandCounter = await step.run("round-1-brand-counter", async () => {
-      const counter = await runBrandTurn({
+    const brandCounter = await step.run("round-1-brand-counter-agent", async () =>
+      runBrandTurn({
         baseline: loaded.baseline,
         guidanceNote: loaded.guidanceNote,
         supplierOffer: preferFast,
         prompt: "Counter the supplier that best fits the guidance. Honour the guidance note.",
-      });
+      }),
+    );
+    const counterSupplierId = asSupplierId(brandCounter.supplierId);
+    await step.run("round-1-brand-counter-persist", async () => {
       await appendOffer({
         negotiationId,
-        supplierId: counter.supplierId,
+        supplierId: counterSupplierId,
         speaker: "brand",
         round: 1,
-        offer: counter,
-        message: counter.message ?? `Brand counter to ${counter.supplierId}`,
+        offer: brandCounter,
+        message: brandCounter.message ?? `Brand counter to ${counterSupplierId}`,
       });
-      return counter;
     });
 
-    await step.run(`round-2-supplier-${brandCounter.supplierId}`, async () => {
-      const concession = await runSupplierTurn({
-        supplierId: brandCounter.supplierId as SupplierId,
+    const concession = await step.run(`round-2-supplier-${counterSupplierId}-agent`, async () =>
+      runSupplierTurn({
+        supplierId: counterSupplierId,
         baseline: loaded.baseline,
         prompt: `The brand countered:\n${JSON.stringify(brandCounter)}\nSubmit your revised offer.`,
-      });
+      }),
+    );
+    await step.run(`round-2-supplier-${counterSupplierId}-persist`, async () => {
       await appendOffer({
         negotiationId,
         supplierId: concession.supplierId,
@@ -100,7 +112,6 @@ export const runNegotiation = inngest.createFunction(
         offer: concession,
         message: concession.message ?? `${concession.supplierId} revised offer`,
       });
-      return concession;
     });
 
     await step.run("mark-completed", async () => {
