@@ -3,6 +3,7 @@ import { Link, Outlet, RouterProvider, createRootRoute, createRoute, createRoute
 import { Box, Factory, FilePlus2, FileText, Handshake, MessageSquare, PanelLeftClose, PanelLeftOpen, Search, type LucideIcon } from "lucide-react";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { ChiefDock } from "./components/chief-dock";
 import { CommandPalette } from "./components/command-palette";
 import { queryClient, useApi } from "./lib";
 import { AskPage } from "./pages/ask";
@@ -124,9 +125,12 @@ function Shell() {
             <Health wide={wide} />
           </div>
         </aside>
-        <main className="scroll-thin min-w-0 flex-1 overflow-y-auto">
-          <Outlet />
-        </main>
+        <div className="relative flex min-w-0 flex-1 overflow-hidden">
+          <main className="scroll-thin min-w-0 flex-1 overflow-y-auto">
+            <Outlet />
+          </main>
+          <ChiefDock />
+        </div>
       </div>
     </div>
   );
