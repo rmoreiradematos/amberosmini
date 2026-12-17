@@ -4,7 +4,21 @@
  * Scoring and the recommendation explanation are deterministic + brand prose
  * (ADR-005). Persistence and the Inngest workflow power the live transcript UI.
  */
-export { OfferSchema, OfferLineSchema, InstalmentSchema, parseOffer, type Offer, type OfferLine, type BaselineLine } from "./offer";
+export {
+  OfferSchema,
+  OfferLineSchema,
+  InstalmentSchema,
+  BaselineLineInputSchema,
+  CreateNegotiationBodySchema,
+  BASELINE_MAX_LINES,
+  BASELINE_SKU_MAX_LEN,
+  BASELINE_QTY_MAX,
+  BASELINE_UNIT_PRICE_MAX,
+  parseOffer,
+  type Offer,
+  type OfferLine,
+  type BaselineLine,
+} from "./offer";
 export {
   PERSONAS,
   getPersona,

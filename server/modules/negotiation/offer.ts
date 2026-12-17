@@ -33,6 +33,25 @@ export type { Instalment };
 /** Quoted baseline the brand is negotiating from (largest tier by default). */
 export type BaselineLine = { sku: string; quantity: number; unitPrice: number };
 
+/** Caps so one HTTP create cannot persist a huge baseline into multi-step LLM turns. */
+export const BASELINE_MAX_LINES = 200;
+export const BASELINE_SKU_MAX_LEN = 64;
+export const BASELINE_QTY_MAX = 1_000_000;
+export const BASELINE_UNIT_PRICE_MAX = 1_000_000;
+
+export const BaselineLineInputSchema = z.object({
+  sku: z.string().min(1).max(BASELINE_SKU_MAX_LEN),
+  quantity: z.number().finite().positive().max(BASELINE_QTY_MAX),
+  unitPrice: z.number().finite().positive().max(BASELINE_UNIT_PRICE_MAX),
+});
+
+/** Body for POST /api/negotiations — validated before create/emit. */
+export const CreateNegotiationBodySchema = z.object({
+  baseline: z.array(BaselineLineInputSchema).min(1).max(BASELINE_MAX_LINES),
+  guidanceNote: z.string().max(4000).optional(),
+  quotationId: z.string().nullish(),
+});
+
 export function parseOffer(raw: unknown): Offer {
   return OfferSchema.parse(raw);
 }

@@ -7,6 +7,7 @@ import { db } from "../server/db/client";
 import { setSendEvent } from "../server/inngest/client";
 import { runNegotiation } from "../server/inngest/negotiation";
 import { PERSONAS, create, get, type BaselineLine, type Offer } from "../server/modules/negotiation";
+import { CreateNegotiationBodySchema } from "../server/modules/negotiation/offer";
 import { freshDb } from "./helpers";
 
 /**
@@ -184,5 +185,72 @@ describe("negotiation/started Inngest workflow", () => {
     };
     expect(http.bestOffer?.supplierId).toBe(expectedBest.id);
     expect(Object.keys(http.transcriptBySupplier).sort()).toEqual(["sup_1", "sup_2", "sup_3"]);
+  });
+});
+
+describe("POST /api/negotiations baseline bounds", () => {
+  const validLine = { sku: "PHS001-OBS-XL", quantity: 5000, unitPrice: 7 };
+
+  test("rejects a baseline with more than 200 lines before create", async () => {
+    const app = createApp();
+    const baseline = Array.from({ length: 201 }, (_, i) => ({
+      sku: `SKU-${i}`,
+      quantity: 1,
+      unitPrice: 1,
+    }));
+    const res = await app.request("/api/negotiations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseline }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  test("rejects an oversized sku string", async () => {
+    const app = createApp();
+    const res = await app.request("/api/negotiations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseline: [{ ...validLine, sku: "X".repeat(65) }] }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  test("rejects oversized quantity and unitPrice", async () => {
+    const app = createApp();
+    for (const line of [
+      { ...validLine, quantity: 1_000_001 },
+      { ...validLine, unitPrice: 1_000_001 },
+    ]) {
+      const res = await app.request("/api/negotiations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ baseline: [line] }),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  test("CreateNegotiationBodySchema rejects non-finite quantity and unitPrice", () => {
+    expect(() =>
+      CreateNegotiationBodySchema.parse({
+        baseline: [{ ...validLine, quantity: Number.POSITIVE_INFINITY }],
+      }),
+    ).toThrow();
+    expect(() =>
+      CreateNegotiationBodySchema.parse({
+        baseline: [{ ...validLine, unitPrice: Number.NaN }],
+      }),
+    ).toThrow();
+  });
+
+  test("accepts a bounded baseline", async () => {
+    const app = createApp();
+    const res = await app.request("/api/negotiations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseline: [validLine], guidanceNote: "speed" }),
+    });
+    expect(res.status).toBe(202);
   });
 });
