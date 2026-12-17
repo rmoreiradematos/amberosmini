@@ -1,6 +1,7 @@
 import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
+import { chargePaidModel } from "../../ai/budget";
 import { env } from "../../env";
 import { resolveModel } from "../../ai/models";
 import { InstalmentSchema, OfferLineSchema, OfferSchema, type BaselineLine, type Offer } from "./offer";
@@ -127,6 +128,7 @@ function lastToolResult(payloads: unknown[]): unknown {
 
 /** One supplier turn: model must call submit_offer; floor rejects happen in the tool. */
 export async function runSupplierTurn(opts: { supplierId: SupplierId; baseline: BaselineLine[]; prompt: string }): Promise<Offer> {
+  chargePaidModel(env.MODEL_SUPPLIER);
   const sink: { offer?: Offer } = {};
   const agent = supplierAgent(opts.supplierId, opts.baseline, sink);
   const baselineJson = JSON.stringify(opts.baseline);
@@ -145,6 +147,7 @@ export async function runBrandTurn(opts: {
   supplierOffer: Offer;
   prompt: string;
 }): Promise<Offer> {
+  chargePaidModel(env.MODEL_BRAND);
   const sink: { offer?: Offer } = {};
   const agent = brandAgent(opts.guidanceNote, sink);
   const res = await agent.generate(
@@ -253,6 +256,7 @@ export async function explainRecommendation(opts: {
   guidanceNote: string;
   recommendation: Recommendation;
 }): Promise<string> {
+  chargePaidModel(env.MODEL_BRAND);
   const agent = new Agent({
     id: "brand-explainer",
     name: "Brand explainer",

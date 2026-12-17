@@ -7,7 +7,7 @@ const inngestDevDefault = process.env.NODE_ENV !== "production";
 
 /** Every setting the server reads, validated once at startup. */
 const Env = z.object({
-  DATABASE_URL: z.string().default("postgres://postgres:postgres@localhost:5432/amberosmini"),
+  DATABASE_URL: z.string().default("postgres://postgres@localhost:5432/amberosmini"),
   PORT: z.coerce.number().default(3000),
   /** Talk to the local Inngest dev server instead of Inngest Cloud. Off in production. */
   INNGEST_DEV: z.stringbool().default(inngestDevDefault),

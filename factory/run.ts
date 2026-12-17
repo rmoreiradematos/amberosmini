@@ -69,7 +69,7 @@ const Config = z.object({
   FACTORY_PARALLEL: z.coerce.number().int().min(1).max(9).default(3),
   /** After a preview starts, run Playwright smoke against it (PREVIEW_URL). */
   FACTORY_E2E: z.stringbool().default(true),
-  DATABASE_URL: z.string().default("postgres://postgres:postgres@localhost:5432/amberosmini"),
+  DATABASE_URL: z.string().default("postgres://postgres@localhost:5432/amberosmini"),
 });
 
 const repo = resolve(import.meta.dir, "..");
@@ -85,7 +85,7 @@ if (process.argv.includes("--rules")) {
 const previews = previewManager({
   stateFile: resolve(repo, ".factory", "previews.json"),
   slots: Number(process.env.FACTORY_PREVIEW_SLOTS ?? 3),
-  runtime: localRuntime({ databaseUrl: process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5432/amberosmini", logDir: resolve(repo, ".factory", "previews") }),
+  runtime: localRuntime({ databaseUrl: process.env.DATABASE_URL ?? "postgres://postgres@localhost:5432/amberosmini", logDir: resolve(repo, ".factory", "previews") }),
   log: (m) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`),
 });
 
