@@ -22,6 +22,13 @@
       "when": 1797524577278,
       "tag": "0002_d089b169_chief_of_staff_and_k_quotations",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797540123791,
+      "tag": "0003_e50544ae_db_foreign_keys_and_check_const",
+      "breakpoints": true
     }
   ]
 }

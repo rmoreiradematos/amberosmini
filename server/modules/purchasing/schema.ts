@@ -1,9 +1,11 @@
-import { integer, jsonb, pgSchema, real, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { check, index, integer, jsonb, pgSchema, real, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
 /** The purchasing module owns this Postgres schema (ADR-008). */
 export const purchasingSchema = pgSchema("purchasing");
 
-export type PurchaseOrderStatus = "draft" | "issued";
+export const PURCHASE_ORDER_STATUSES = ["draft", "issued"] as const;
+export type PurchaseOrderStatus = (typeof PURCHASE_ORDER_STATUSES)[number];
 
 export type PurchaseOrderLine = {
   sku: string;
@@ -24,7 +26,9 @@ export const purchaseOrders = purchasingSchema.table(
   "purchase_orders",
   {
     id: text("id").primaryKey(),
+    /** Negotiation module id — no FK: modules never reference another module's tables (ADR-008). */
     negotiationId: text("negotiation_id").notNull(),
+    /** Suppliers module id — no FK: modules never reference another module's tables (ADR-008). */
     supplierId: text("supplier_id").notNull(),
     status: text("status").$type<PurchaseOrderStatus>().notNull().default("issued"),
     leadTimeDays: integer("lead_time_days").notNull(),
@@ -35,7 +39,15 @@ export const purchaseOrders = purchasingSchema.table(
     sharePct: real("share_pct").notNull().default(100),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("purchase_orders_negotiation_supplier").on(t.negotiationId, t.supplierId)],
+  (t) => [
+    uniqueIndex("purchase_orders_negotiation_supplier").on(t.negotiationId, t.supplierId),
+    check(
+      "purchase_orders_status",
+      sql`${t.status} in (${sql.raw(PURCHASE_ORDER_STATUSES.map((s) => `'${s}'`).join(", "))})`,
+    ),
+    check("purchase_orders_lead_time_positive", sql`${t.leadTimeDays} > 0`),
+    check("purchase_orders_share_pct", sql`${t.sharePct} >= 0 and ${t.sharePct} <= 100`),
+  ],
 );
 
 /**
@@ -44,16 +56,24 @@ export const purchaseOrders = purchasingSchema.table(
  */
 export const convertIdempotencyKeys = purchasingSchema.table("convert_idempotency_keys", {
   key: text("key").primaryKey(),
+  /** Negotiation module id — no FK: modules never reference another module's tables (ADR-008). */
   negotiationId: text("negotiation_id").notNull(),
   purchaseOrderIds: jsonb("purchase_order_ids").$type<string[]>().notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 /** Outbox so po/created is not lost if the process dies after commit (ADR-006). */
-export const poOutbox = purchasingSchema.table("po_outbox", {
-  id: text("id").primaryKey(),
-  purchaseOrderId: text("purchase_order_id").notNull(),
-  supplierId: text("supplier_id").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  sentAt: timestamp("sent_at", { withTimezone: true }),
-});
+export const poOutbox = purchasingSchema.table(
+  "po_outbox",
+  {
+    id: text("id").primaryKey(),
+    purchaseOrderId: text("purchase_order_id")
+      .notNull()
+      .references(() => purchaseOrders.id),
+    /** Suppliers module id — no FK: modules never reference another module's tables (ADR-008). */
+    supplierId: text("supplier_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+  },
+  (t) => [index("po_outbox_purchase_order_idx").on(t.purchaseOrderId)],
+);

@@ -2,22 +2,16 @@ import { z } from "zod";
 import { generateStructured } from "../../ai/llm";
 import { env } from "../../env";
 import { classifyHeader, COLUMN_FIELDS, currencyOf, isTitle, isTotalLabel, leadTimeDays, matchTerm, type ColumnField, type TermKey } from "./dictionary";
+import { ISSUE_KINDS, type IssueKind } from "./schema";
 import { fixSwappedPriceQuantity } from "./swap";
 import type { Cell, Sheet } from "./workbook";
+
+export { ISSUE_KINDS, type IssueKind };
 
 export type Tier = { minQty: number; unitPrice: number; discountPct?: number };
 export type QuoteLine = { rawSku: string; description?: string; tiers: Tier[] };
 export type Terms = { payment?: string; leadTimeDays?: number };
-export type IssueKind =
-  | "model-mapped-column" // the model placed a column the rules couldn't: the user confirms it
-  | "unplaced-column" // neither the rules nor the model placed a column that holds data
-  | "missing-column" // a table without a SKU or a price column: its rows are not read
-  | "missing-quantity" // no quantity for a price: the tier starts at 1
-  | "no-price" // a SKU row without a readable price
-  | "conflicting-tier" // the same SKU and quantity quoted twice at different terms: the first is kept
-  | "currency-assumed" // no currency anywhere in the file: USD
-  | "no-table" // no line-item table in any sheet
-  | "swapped-columns"; // unit price and quantity columns hold each other's values
+
 /** `cell` is an A1 reference in `sheet`; `field` is what the model read a column as. */
 export type Issue = { kind: IssueKind; message: string; sheet?: string; cell?: string; field?: ColumnField };
 export type ParsedQuote = { supplier?: string; currency: string; lines: QuoteLine[]; terms: Terms; issues: Issue[] };

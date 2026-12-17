@@ -9,7 +9,7 @@ import { products } from "./schema";
  * Every read is scoped to the brand using the app (ADR-002).
  */
 export type Product = typeof products.$inferSelect;
-export { match, normaliseSku, type MatchResult, type MatchStatus, type MatchableProduct } from "./match";
+export { match, normaliseSku, MATCH_STATUSES, type MatchResult, type MatchStatus, type MatchableProduct } from "./match";
 
 /** Every catalog row the SKU matcher may use (brand-scoped). */
 export async function matchableProducts(): Promise<MatchableProduct[]> {

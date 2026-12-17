@@ -16,6 +16,7 @@ Build order follows [PLAN.md](./PLAN.md#stages). The table ties each shipped sta
 | 5 | Curveball without restart, scoring, explanation | ADR-003, ADR-005 |
 | 6 | Idempotent PO conversion, list, post-commit events | ADR-006 |
 | 7 | Factory previews, PR flow, smoke / golden-path E2E, docs | ADR-011–019 |
+| — | In-module FKs, CHECK constraints, enum constants | ADR-020 |
 
 Factory-only stages (parallel cards, merge-time migrations) apply to every schema-changing card: ADR-015, ADR-016, ADR-017.
 
@@ -186,3 +187,19 @@ Previews (ADR-011) migrate and seed from `main`, then apply the card's pending s
 **Decision.** One Playwright spec (`e2e/upload-to-po.spec.ts` when present) drives the happy path: upload `quotation_3.xlsx` (ambiguous SKU + unmatched line), resolve and exclude on the review screen, start negotiation, send the Supplier 2 60% curveball, convert to PO, assert the PO list. Run with `MODEL_*=fake` and a live stack (`bun dev` or `PREVIEW_URL`). Use `bun run e2e:install` once for Chromium.
 
 **Consequences.** The test is slow and environment-dependent compared to `bun run check`, so it complements rather than replaces unit tests. It encodes the acceptance path from [BACKLOG.md](./BACKLOG.md) and catches wiring regressions between UI routes and the API.
+
+## ADR-020: Database CHECKs and in-module FKs; Zod at the edge
+
+**Context.** Every closed set (`role`, `status`, `speaker`, `match_status`, `kind`, `price_tier`, …) lived only as TypeScript `$type<…>()`, so Postgres accepted any text. Cross-module ids looked like FKs in the schema but were not. Reviewers reading the DDL would call the data unvalidated.
+
+**Decision.** Enforce integrity in Postgres where the row is stored:
+
+- **CHECK constraints** (not `pgEnum`) for every closed value set and for numeric ranges (`quality` 1–5, `lead_time_days > 0`, `share_pct` / `discount_pct` 0–100, `min_qty > 0`, `unit_price >= 0`, `seq >= 0`). Allowed labels come from the same `as const` array the TypeScript type is derived from, so app and DB cannot drift. (`match_status` keeps catalog `MATCH_STATUSES` as the source of the type — via `import type` from `catalog`’s public API — and a type-asserted local copy in `quotes/schema.ts` for the CHECK, so there is no runtime import of catalog into the quotes schema.) CHECK is preferred over `pgEnum` because adding a value is an ordinary constraint change (expand/contract friendly) and does not create a separate Postgres type to migrate.
+- **Foreign keys only inside a module** (ADR-008): e.g. `assistant.messages.thread_id` → `assistant.threads.id`, `quotes.quotation_tiers.line_id` → `quotes.quotation_lines.id`, `purchasing.po_outbox.purchase_order_id` → `purchasing.purchase_orders.id`. Cross-module ids (`negotiations.quotation_id`, `purchase_orders.negotiation_id` / `supplier_id`, …) stay plain text with a one-line comment: modules never reference another module's tables.
+- **Zod** (and agent tool schemas) still validate at the HTTP / tool edge: shapes, required fields, business rules that are not row invariants. The database is the last line for enums, ranges and parent/child links the module owns; Zod is the first line for request payloads.
+
+**Why no cross-module FK.** A FK would couple one module's schema to another's tables and make an independent deploy or schema split harder. Integrity across modules is an application concern (load through the other module's public API, then write).
+
+**Cost.** Invalid rows fail at insert/update with a Postgres error instead of a typed app error; stores and routes already map failures. Migrations grow CHECKs, FKs, unique `(parent_id, seq)` and indexes on new FK columns.
+
+**Revisit when.** A module split needs referential integrity across services — then use explicit sync or an outbox, not a cross-schema FK.

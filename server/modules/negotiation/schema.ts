@@ -1,42 +1,84 @@
-import { integer, jsonb, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { check, integer, jsonb, pgSchema, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import type { BaselineLine, Offer } from "./offer";
 
 /** The negotiation module owns this Postgres schema (ADR-008). */
 export const negotiationSchema = pgSchema("negotiation");
 
-export type NegotiationStatus = "pending" | "running" | "completed" | "failed" | "converted";
-export type Speaker = "brand" | "supplier" | "system";
+export const NEGOTIATION_STATUSES = ["pending", "running", "completed", "failed", "converted"] as const;
+export type NegotiationStatus = (typeof NEGOTIATION_STATUSES)[number];
+
+export const SPEAKERS = ["brand", "supplier", "system"] as const;
+export type Speaker = (typeof SPEAKERS)[number];
+
+export const OFFER_SPEAKERS = ["brand", "supplier"] as const;
+export type OfferSpeaker = (typeof OFFER_SPEAKERS)[number];
 
 /** One durable negotiation run (keyed by id for Inngest concurrency). */
-export const negotiations = negotiationSchema.table("negotiations", {
-  id: text("id").primaryKey(),
-  status: text("status").$type<NegotiationStatus>().notNull().default("pending"),
-  guidanceNote: text("guidance_note").notNull().default(""),
-  baseline: jsonb("baseline").$type<BaselineLine[]>().notNull(),
-  quotationId: text("quotation_id"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const negotiations = negotiationSchema.table(
+  "negotiations",
+  {
+    id: text("id").primaryKey(),
+    status: text("status").$type<NegotiationStatus>().notNull().default("pending"),
+    guidanceNote: text("guidance_note").notNull().default(""),
+    baseline: jsonb("baseline").$type<BaselineLine[]>().notNull(),
+    /** Quotes module id — no FK: modules never reference another module's tables (ADR-008). */
+    quotationId: text("quotation_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "negotiations_status",
+      sql`${t.status} in (${sql.raw(NEGOTIATION_STATUSES.map((s) => `'${s}'`).join(", "))})`,
+    ),
+  ],
+);
 
 /** Live transcript lines, written as each agent turn finishes. */
-export const negotiationMessages = negotiationSchema.table("messages", {
-  id: text("id").primaryKey(),
-  negotiationId: text("negotiation_id").notNull(),
-  supplierId: text("supplier_id"),
-  speaker: text("speaker").$type<Speaker>().notNull(),
-  body: text("body").notNull(),
-  seq: integer("seq").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const negotiationMessages = negotiationSchema.table(
+  "messages",
+  {
+    id: text("id").primaryKey(),
+    negotiationId: text("negotiation_id")
+      .notNull()
+      .references(() => negotiations.id),
+    /** Suppliers module id — no FK: modules never reference another module's tables (ADR-008). */
+    supplierId: text("supplier_id"),
+    speaker: text("speaker").$type<Speaker>().notNull(),
+    body: text("body").notNull(),
+    seq: integer("seq").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("negotiation_messages_negotiation_seq").on(t.negotiationId, t.seq),
+    check("negotiation_messages_speaker", sql`${t.speaker} in (${sql.raw(SPEAKERS.map((s) => `'${s}'`).join(", "))})`),
+    check("negotiation_messages_seq_nonneg", sql`${t.seq} >= 0`),
+  ],
+);
 
 /** Structured offers submitted through agent tools, one row per turn. */
-export const negotiationOffers = negotiationSchema.table("offers", {
-  id: text("id").primaryKey(),
-  negotiationId: text("negotiation_id").notNull(),
-  supplierId: text("supplier_id").notNull(),
-  speaker: text("speaker").$type<"brand" | "supplier">().notNull(),
-  round: integer("round").notNull(),
-  offer: jsonb("offer").$type<Offer>().notNull(),
-  seq: integer("seq").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const negotiationOffers = negotiationSchema.table(
+  "offers",
+  {
+    id: text("id").primaryKey(),
+    negotiationId: text("negotiation_id")
+      .notNull()
+      .references(() => negotiations.id),
+    /** Suppliers module id — no FK: modules never reference another module's tables (ADR-008). */
+    supplierId: text("supplier_id").notNull(),
+    speaker: text("speaker").$type<OfferSpeaker>().notNull(),
+    round: integer("round").notNull(),
+    offer: jsonb("offer").$type<Offer>().notNull(),
+    seq: integer("seq").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("negotiation_offers_negotiation_seq").on(t.negotiationId, t.seq),
+    check(
+      "negotiation_offers_speaker",
+      sql`${t.speaker} in (${sql.raw(OFFER_SPEAKERS.map((s) => `'${s}'`).join(", "))})`,
+    ),
+    check("negotiation_offers_seq_nonneg", sql`${t.seq} >= 0`),
+  ],
+);
