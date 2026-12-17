@@ -166,6 +166,24 @@ The Done card "Logs: structured observability for HTTP, workflows and model call
 - The shell has an Activity panel that lists the recent browser events in time order. Polls are hidden until the panel asks for them. Opening a page, failing a request and closing the panel do not require the terminal.
 - No new Postgres table. `tests/log.test.ts` covers the server line for a browser event and the dropped field.
 
+## Quotes: confirm purchase quantity before negotiating
+
+A quotation can list the same SKU at two volumes, put volumes in the price headers, or split them across sheets, without saying which volume the brand will buy. The negotiation must not pick the larger tier on its own. quotation_4, once the swapped columns are corrected, already has one quantity per SKU and does not ask.
+
+**Acceptance criteria**
+- quotation_1 and quotation_2 ask one order-level question, with the real breakpoints in the text. A line that has only one breakpoint, such as OJ3008-SRD-XL at 1,000, stays on that breakpoint.
+- quotation_3, whose lines do not share one pair of breakpoints, asks whether each SKU is negotiated at its lower or its upper breakpoint. EKA010-SLT-S at its upper breakpoint is 6,000, not 5,000.
+- quotation_4 asks nothing about volume. Start negotiation still works after the usual match review.
+- Choosing an option saves it immediately. A written reply such as "vai pelo mais barato" returns a reading and is saved only after a second confirm. "surprise me" is rejected.
+- `POST /quotations/:id/start-negotiation` returns 400 until that confirm exists. The baseline uses the confirmed tier price. The Inngest run is not started before that, so no supplier turn sees an unconfirmed volume.
+- `POST /quotations/:id/quantity-voice` may rephrase the question with the brand model. A rephrase that drops a breakpoint is discarded and the code's question is kept. `5000` does not count as `500`. `MODEL_BRAND=fake` returns the code's question.
+- A stored reading is rebuilt by the server from the chosen breakpoint. A client cannot save "5,000" against a decision of 500.
+- A confirmed quantity that is not a breakpoint on a line does not fall back to the smaller tier. Start returns 400.
+- "vai pelo mais barato" uses the net price. When lines disagree on which breakpoint is cheaper, the reply is rejected.
+- The header fallback on upload waits at most 8 seconds. A timeout leaves the column unplaced and the upload still returns (ADR-028).
+- The quotation page shows the question, the options, the reading, and the recorded time. The confirmed decision is what the negotiation is opened with.
+- Tests cover the classifier, the cheaper-reply reading, the blocked start, and a confirmed start.
+
 ## UI: Chief of Staff beside the page
 
 The Amber demo (17 Dec 2026, about 4:24) keeps the orders table on screen and docks the Chief of Staff on the right. The question is asked without leaving the page. This card is that chrome, on the pages this build already runs. It does not add Inbox behavior, a forecast, materials, freight, inventory, payments, settings data, UPC, HTS, skills, or an external API. Those stay described in [AMBER-PARITY.md](./AMBER-PARITY.md) and are not built.

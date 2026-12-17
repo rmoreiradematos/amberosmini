@@ -35,6 +35,8 @@ test("upload → resolve → negotiate → curveball → convert to PO → PO li
   await expect(excludeBtn).toBeVisible();
   await excludeBtn.click();
 
+  await page.getByRole("button", { name: /each sku at its lower breakpoint/i }).click();
+  await expect(page.getByTestId("quantity-confirmed")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: /start negotiation/i })).toBeEnabled({ timeout: 30_000 });
   await page.getByRole("button", { name: /start negotiation/i }).click();
 

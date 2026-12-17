@@ -1,0 +1,1 @@
+ALTER TABLE "quotes"."quotations" ADD COLUMN "quantity_decision" jsonb;

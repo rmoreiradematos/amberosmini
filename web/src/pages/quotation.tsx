@@ -26,6 +26,27 @@ type Guidance = {
   weights: ScoreWeights;
   constraints: { maxLeadTimeDays?: number };
 };
+type QuantityAsk =
+  | { kind: "none"; prompt: "" }
+  | {
+      kind: "order-tier";
+      prompt: string;
+      options: { minQty: number; unitPrice: number }[];
+      exceptions: { sku: string; minQty: number; unitPrice: number }[];
+    }
+  | {
+      kind: "per-line";
+      prompt: string;
+      sample: { sku: string; description?: string; lower: Tier; upper: Tier }[];
+    };
+type QuantityDecision =
+  | { kind: "order-tier"; minQty: number; reading: string; source: string; confirmedAt: string }
+  | { kind: "per-line"; bound: "lower" | "upper"; reading: string; source: string; confirmedAt: string };
+type QuantityReading = {
+  needsConfirm: true;
+  reading: string;
+  proposal: { kind: "order-tier"; minQty: number; reading: string } | { kind: "per-line"; bound: "lower" | "upper"; reading: string };
+};
 type Quotation = {
   id: string;
   fileName: string;
@@ -37,6 +58,8 @@ type Quotation = {
   lines: Line[];
   issues: Issue[];
   readyToNegotiate: boolean;
+  quantityAsk: QuantityAsk;
+  quantityDecision: QuantityDecision | null;
   createdAt: string;
 };
 
@@ -83,13 +106,35 @@ export function QuotationPage() {
   const nav = useNavigate();
   const { data: q, isLoading, isError } = useApi<Quotation>(id ? `/quotations/${id}` : null);
   const [note, setNote] = useState("");
+  const [reply, setReply] = useState("");
+  const [pending, setPending] = useState<QuantityReading | null>(null);
+  const [prompt, setPrompt] = useState("");
   useEffect(() => {
     if (q) setNote(q.guidanceNote);
   }, [q?.id, q?.guidanceNote]);
+  useEffect(() => {
+    if (!id || !q || q.quantityAsk.kind === "none") return;
+    setPrompt(q.quantityAsk.prompt);
+    let cancel = false;
+    void api.post<{ prompt: string }>(`/quotations/${id}/quantity-voice`).then((r) => {
+      if (!cancel && r.prompt) setPrompt(r.prompt);
+    }).catch(() => {});
+    return () => {
+      cancel = true;
+    };
+  }, [id, q?.id, q?.quantityAsk.kind, q?.quantityAsk.prompt]);
 
   const saveGuidance = useAction((guidanceNote: string) => api.patch<Quotation>(`/quotations/${id}`, { guidanceNote }));
   const resolve = useAction(({ lineId, sku }: { lineId: string; sku: string }) => api.post<Quotation>(`/quotations/${id}/lines/${lineId}/resolve`, { sku }));
   const exclude = useAction((lineId: string) => api.post<Quotation>(`/quotations/${id}/lines/${lineId}/exclude`));
+  const confirmQty = useAction(
+    (body: Record<string, unknown>) => api.post<Quotation | QuantityReading>(`/quotations/${id}/quantity`, body),
+    (r) => {
+      if ("needsConfirm" in r) setPending(r);
+      else setPending(null);
+    },
+  );
+  const quantityOpen = q?.quantityAsk.kind !== "none" && !q?.quantityDecision;
   const start = useAction(
     () => api.post<{ ok: boolean; negotiationId: string }>(`/quotations/${id}/start-negotiation`),
     (r) => void nav({ to: "/negotiations/$id", params: { id: r.negotiationId } }),
@@ -119,8 +164,14 @@ export function QuotationPage() {
       actions={
         <Button
           variant="primary"
-          disabled={!q.readyToNegotiate || start.isPending}
-          title={q.readyToNegotiate ? "Start negotiation" : "Resolve ambiguous lines and exclude unmatched ones first"}
+          disabled={!q.readyToNegotiate || quantityOpen || start.isPending}
+          title={
+            !q.readyToNegotiate
+              ? "Resolve ambiguous lines and exclude unmatched ones first"
+              : quantityOpen
+                ? "Confirm the purchase quantity first"
+                : "Start negotiation"
+          }
           onClick={() => start.mutate()}
         >
           {start.isPending ? "Starting…" : "Start negotiation"}
@@ -151,6 +202,81 @@ export function QuotationPage() {
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {q.quantityAsk.kind !== "none" && (
+        <div className="mb-6 rounded-lg border border-edge px-4 py-3" data-testid="quantity-ask">
+          <div className="mb-1.5 text-[12.5px] font-medium text-ink">Quantity to negotiate</div>
+          <p className="max-w-[720px] text-[13px] text-ink">{prompt || q.quantityAsk.prompt}</p>
+          {q.quantityDecision ? (
+            <p className="mt-2 text-[13px] text-muted" data-testid="quantity-confirmed">
+              {q.quantityDecision.reading} Recorded {q.quantityDecision.confirmedAt.slice(0, 16).replace("T", " ")} UTC
+              {q.quantityDecision.source === "text" ? " from a written reply." : "."}
+            </p>
+          ) : (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {q.quantityAsk.kind === "order-tier" &&
+                q.quantityAsk.options.map((o) => (
+                  <Button
+                    key={o.minQty}
+                    size="sm"
+                    variant="primary"
+                    disabled={confirmQty.isPending}
+                    onClick={() => confirmQty.mutate({ kind: "order-tier", minQty: o.minQty, source: "option" })}
+                  >
+                    Negotiate at {num(o.minQty)}
+                  </Button>
+                ))}
+              {q.quantityAsk.kind === "per-line" && (
+                <>
+                  <Button size="sm" variant="primary" disabled={confirmQty.isPending} onClick={() => confirmQty.mutate({ kind: "per-line", bound: "lower", source: "option" })}>
+                    Each SKU at its lower breakpoint
+                  </Button>
+                  <Button size="sm" disabled={confirmQty.isPending} onClick={() => confirmQty.mutate({ kind: "per-line", bound: "upper", source: "option" })}>
+                    Each SKU at its upper breakpoint
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
+          {q.quantityAsk.kind === "order-tier" && q.quantityAsk.exceptions.length > 0 && (
+            <p className="mt-2 text-[12px] text-muted">
+              Stays on its only breakpoint: {q.quantityAsk.exceptions.map((e) => `${e.sku} (${num(e.minQty)})`).join(", ")}
+            </p>
+          )}
+          {!q.quantityDecision && (
+          <>
+          <div className="mt-3 flex flex-wrap items-end gap-2">
+            <label className="block min-w-[240px] flex-1">
+              <div className="mb-1 text-[12px] text-muted">Or describe the volume</div>
+              <input
+                value={reply}
+                onChange={(e) => setReply(e.target.value)}
+                placeholder="e.g. go with the cheaper one"
+                className="h-8 w-full rounded-md border border-edge bg-white px-2 text-[13px] outline-none focus:border-ink/40"
+              />
+            </label>
+            <Button size="sm" disabled={!reply.trim() || confirmQty.isPending} onClick={() => confirmQty.mutate({ kind: "text", text: reply })}>
+              Read this reply
+            </Button>
+          </div>
+          {pending && (
+            <div className="mt-3 rounded-md border border-st-progress/30 bg-st-progress-bg/40 px-3 py-2" data-testid="quantity-reading">
+              <p className="text-[13px] text-ink">{pending.reading}</p>
+              <Button
+                size="sm"
+                variant="primary"
+                className="mt-2"
+                disabled={confirmQty.isPending}
+                onClick={() => confirmQty.mutate({ ...pending.proposal, source: "text", confirm: true })}
+              >
+                Confirm this reading
+              </Button>
+            </div>
+          )}
+          </>
+          )}
         </div>
       )}
 

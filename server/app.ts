@@ -88,6 +88,49 @@ export function createApp() {
         throw err;
       }
     })
+    .post(
+      "/quotations/:id/quantity",
+      zValidator(
+        "json",
+        z.union([
+          z.object({ kind: z.literal("text"), text: z.string().min(1).max(500) }),
+          z.object({
+            kind: z.literal("order-tier"),
+            minQty: z.number().int().positive(),
+            reading: z.string().max(2000).default(""),
+            source: z.enum(["option", "text"]),
+            confirm: z.boolean().optional(),
+          }),
+          z.object({
+            kind: z.literal("per-line"),
+            bound: z.enum(["lower", "upper"]),
+            reading: z.string().max(2000).default(""),
+            source: z.enum(["option", "text"]),
+            confirm: z.boolean().optional(),
+          }),
+        ]),
+      ),
+      async (c) => {
+        try {
+          const result = await quotes.confirmQuantity(c.req.param("id"), c.req.valid("json"));
+          if ("needsConfirm" in result) return c.json(result);
+          return c.json(quotationWithGuidance(result));
+        } catch (err) {
+          const status = (err as { status?: number }).status;
+          if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+          throw err;
+        }
+      },
+    )
+    .post("/quotations/:id/quantity-voice", async (c) => {
+      try {
+        return c.json(await quotes.voiceQuantityQuestion(c.req.param("id")));
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 404) return c.json({ error: "quotation not found" }, 404);
+        throw err;
+      }
+    })
     .post("/quotations/:id/start-negotiation", async (c) => {
       try {
         return c.json(await quotes.startNegotiation(c.req.param("id")), 202);

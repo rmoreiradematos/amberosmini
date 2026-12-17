@@ -92,6 +92,17 @@ describe("quotation review", () => {
 
     const ready = await getQuotation(q.id);
     expect(ready.readyToNegotiate).toBe(true);
+    expect(ready.quantityAsk.kind).toBe("per-line");
+
+    const blocked = await createApp().request(`/api/quotations/${q.id}/start-negotiation`, { method: "POST" });
+    expect(blocked.status).toBe(400);
+
+    const chosen = await createApp().request(`/api/quotations/${q.id}/quantity`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "per-line", bound: "lower", source: "option" }),
+    });
+    expect(chosen.status).toBe(200);
 
     const start = await createApp().request(`/api/quotations/${q.id}/start-negotiation`, { method: "POST" });
     expect(start.status).toBe(202);
@@ -107,6 +118,55 @@ describe("quotation review", () => {
       body: JSON.stringify({ sku: "NOT-A-CANDIDATE" }),
     });
     expect(res.status).toBe(400);
+  });
+
+  test("quotation_1 stays at the confirmed breakpoint instead of the larger tier", async () => {
+    const q = await postQuotation(1);
+    expect(q.quantityAsk.kind).toBe("order-tier");
+    if (q.quantityAsk.kind !== "order-tier") return;
+    expect(q.quantityAsk.prompt).toContain("500");
+    expect(q.quantityAsk.prompt).toContain("5,000");
+
+    const blocked = await createApp().request(`/api/quotations/${q.id}/start-negotiation`, { method: "POST" });
+    expect(blocked.status).toBe(400);
+
+    const vague = await createApp().request(`/api/quotations/${q.id}/quantity`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "text", text: "vai pelo mais barato" }),
+    });
+    expect(vague.status).toBe(200);
+    const reading = (await vague.json()) as { needsConfirm: boolean; reading: string; proposal: { kind: string; minQty: number; reading: string } };
+    expect(reading.needsConfirm).toBe(true);
+    expect(reading.proposal.minQty).toBe(5000);
+
+    const forged = await createApp().request(`/api/quotations/${q.id}/quantity`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "order-tier",
+        minQty: 500,
+        source: "text",
+        confirm: true,
+        reading: "Negotiate the whole order at 5,000 units.",
+      }),
+    });
+    expect(forged.status).toBe(200);
+    const saved = (await forged.json()) as Quotation;
+    expect(saved.quantityDecision?.kind).toBe("order-tier");
+    if (saved.quantityDecision?.kind === "order-tier") {
+      expect(saved.quantityDecision.minQty).toBe(500);
+      expect(saved.quantityDecision.reading).toContain("500");
+      expect(saved.quantityDecision.reading).not.toContain("5,000");
+    }
+
+    const start = await createApp().request(`/api/quotations/${q.id}/start-negotiation`, { method: "POST" });
+    expect(start.status).toBe(202);
+    const { negotiationId } = (await start.json()) as { negotiationId: string };
+    const negotiation = await createApp().request(`/api/negotiations/${negotiationId}`);
+    expect(negotiation.status).toBe(200);
+    const detail = (await negotiation.json()) as { baseline: { quantity: number }[] };
+    expect(detail.baseline.every((l) => l.quantity === 500)).toBe(true);
   });
 
   test("exclude is only allowed for unmatched lines", async () => {

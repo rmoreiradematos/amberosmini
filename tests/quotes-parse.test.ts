@@ -309,6 +309,18 @@ describe("model fallback for columns the rules can't place", () => {
     }
   });
 
+  test("a header fallback that exceeds the timeout leaves the column unplaced and the upload returns", async () => {
+    setFakeResponder(async () => {
+      await Bun.sleep(300);
+      return JSON.stringify({ columns: [{ column: "B", field: "quantity" }, { column: "C", field: "unitPrice" }] });
+    });
+    const started = performance.now();
+    const q = await parseQuotation(grid(), { ...FAKE, headerModelTimeoutMs: 40 });
+    expect(performance.now() - started).toBeLessThan(250);
+    expect(q.lines).toEqual([]);
+    expect(q.issues.filter((i) => i.kind === "unplaced-column").map((i) => i.message).join(" ")).toContain("timed out");
+  });
+
   test("the model can't take a field the rules already placed", async () => {
     scriptModel({ columns: [{ column: "B", field: "sku" }, { column: "C", field: "unitPrice" }] });
     const q = await parseQuotation(grid(), FAKE);

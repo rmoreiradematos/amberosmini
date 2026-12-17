@@ -3,6 +3,7 @@ import { boolean, check, index, integer, jsonb, numeric, pgSchema, text, timesta
 import type { MatchStatus } from "../catalog";
 import type { ColumnField } from "./dictionary";
 import type { Terms, Tier } from "./parse";
+import type { QuantityDecision } from "./quantity";
 
 /** The quotes module owns this Postgres schema (ADR-008). */
 export const quotesSchema = pgSchema("quotes");
@@ -44,6 +45,8 @@ export const quotations = quotesSchema.table("quotations", {
   terms: jsonb("terms").$type<Terms>().notNull().default({}),
   /** Free-text note the brand gives the negotiation ("speed matters more than price"). */
   guidanceNote: text("guidance_note").notNull().default(""),
+  /** Set when the buyer confirms a volume. Null while a tier ladder is still unanswered. */
+  quantityDecision: jsonb("quantity_decision").$type<QuantityDecision>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
