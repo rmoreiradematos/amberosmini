@@ -93,3 +93,11 @@ Short architecture decision records. Each one states the decision, why, what it 
 **Decision.** When the factory moves a card to Review it also starts the app from the card's worktree on its own ports (web 5173+10n, API 3000+10n, Inngest 8288+10n), with its own database created in the same Postgres and seeded from the fixtures. The link goes in the card. The factory stops the preview and drops its database when the card leaves Review. Slots are capped (default 3); the oldest preview gives way.
 
 **Consequences.** Everything runs on the developer's machine, so there is nothing to deploy and nothing leaves it; the cost is memory (each preview is three processes). Moving to cloud previews later means one more runtime behind the same `PreviewRuntime` interface.
+
+## ADR-012: The factory opens a pull request when a card is approved
+
+**Context.** The board is where work is asked for and tracked; GitHub is where code is reviewed and merged, and where Amber's reviewers will look.
+
+**Decision.** After the checks pass and the reviewer agent approves, the factory pushes the card's branch and opens (or updates) a pull request with the card's report, the preview link and a link to the card. It goes through the `gh` CLI with the developer's own login. Blocked cards never get a pull request; a failed push doesn't block the card.
+
+**Consequences.** Every change the agents make arrives as a normal pull request a person merges, with its evidence attached. No token lives in the factory's config.

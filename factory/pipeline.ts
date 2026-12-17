@@ -2,12 +2,13 @@ import { CODER_TOOLS, REVIEWER_TOOLS, type Agent } from "./agent";
 import { signatureOfCheck, type Cop } from "./cop";
 import type { Git } from "./git";
 import type { Board, Card } from "./board";
+import type { PullRequests } from "./github";
 import type { PreviewManager } from "./preview";
 
 export type Lists = { todo: string; doing: string; review: string; blocked: string };
 export type Check = (dir: string) => Promise<{ ok: boolean; output: string }>;
 export type Finding = { severity: "blocking" | "nit"; category: string; file?: string; message: string };
-export type Deps = { board: Board; agent: Agent; git: Git; cop: Cop; check: Check; lists: Lists; models: { coder: string; reviewer: string }; maxFixRounds: number; log?: (msg: string) => void; preview?: PreviewManager };
+export type Deps = { board: Board; agent: Agent; git: Git; cop: Cop; check: Check; lists: Lists; models: { coder: string; reviewer: string }; maxFixRounds: number; log?: (msg: string) => void; preview?: PreviewManager; prs?: PullRequests };
 
 const CODER_SYSTEM = `You are an engineer in a software factory. A card on the team's Notion board is your ticket.
 - Read docs/PLAN.md and docs/DECISIONS.md first; follow the module boundaries and conventions you find in the code.
@@ -127,7 +128,7 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
         ? `🔍 **Preview** ${pv.preview.url} · API :${pv.preview.ports.api} · Inngest ${`http://localhost:${pv.preview.ports.inngest}`} · its own database (${pv.preview.db}). It stops when the card leaves Review.`
         : `⚠️ **Preview** didn't start: ${pv.error}`;
     }
-    const report = [
+    const body = [
       `✅ Ready for your review · branch \`${branch}\` · commit ${sha}`,
       previewLine,
       `**What the coder says**\n${summary.slice(0, 3000)}`,
@@ -139,9 +140,22 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
     ]
       .filter(Boolean)
       .join("\n\n");
+
+    // 6. Everything passed and the reviewer approved: open the pull request for a person to merge.
+    let prLine = "";
+    if (d.prs) {
+      try {
+        const pr = await d.prs.open({ dir, branch, title: card.name, body: `${body}\n\n---\nNotion card: ${card.url}\n\n_Opened by the AmberOS software factory._` });
+        prLine = `🔀 **Pull request** ${pr.url}`;
+        log(`  ${pr.created ? "opened" : "updated"} ${pr.url}`);
+      } catch (e) {
+        prLine = `⚠️ **Pull request** not opened: ${(e as Error).message.slice(0, 500)}. The commit is on \`${branch}\`; push it by hand.`;
+      }
+    }
+    const report = [body.split("\n\n")[0], prLine, ...body.split("\n\n").slice(1)].filter(Boolean).join("\n\n");
     if (d.board.report) {
       await d.board.report(card.id, report);
-      await d.board.comment(card.id, `✅ Ready for your review on \`${branch}\` (${sha}).${previewLine.startsWith("🔍") ? ` Try it: ${previewLine.match(/http:\/\/localhost:\d+/)![0]}` : ""} The full report is at the end of this page.`);
+      await d.board.comment(card.id, `✅ Ready for your review on \`${branch}\` (${sha}).${previewLine.startsWith("🔍") ? ` Try it: ${previewLine.match(/http:\/\/localhost:\d+/)![0]}` : ""}${prLine.startsWith("🔀") ? ` PR: ${prLine.replace("🔀 **Pull request** ", "")}` : ""} The full report is at the end of this page.`);
     } else await d.board.comment(card.id, report);
     await d.board.move(card.id, d.lists.review);
     log(`  ✓ review (${sha})`);

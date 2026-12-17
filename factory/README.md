@@ -25,6 +25,14 @@ To Do ─▶ Doing ─▶ worktree + branch card/<id>-<title>
 - **Edited existing tests are flagged on the card** even if the reviewer misses it, because "the agent rewrote the test until it passed" is the classic failure.
 - **The report**, appended to the card's page: the coder's summary, checks, reviewer verdict and nits, changed files, how to review and merge, and the estimated cost.
 
+## Pull requests
+
+When a card passes the checks and the reviewer approves it, the factory pushes its branch and opens a pull request against `main` with the card's report as the description and a link back to the Notion card. Retrying a card updates the same pull request. A card that is blocked never gets one.
+
+- Uses your own `git` remote and the GitHub CLI login: `brew install gh && gh auth login` once. The factory holds no GitHub token.
+- If the push or `gh` fails, the card still goes to Review and the report says why.
+- `FACTORY_OPEN_PR=false` turns it off; `FACTORY_REMOTE` (default `origin`) and `GH_BIN` change the remote and the CLI.
+
 ## Preview environments
 
 When a card reaches Review, the factory starts the whole app from the card's branch so you can click through it before merging: its own ports, its own Postgres database (seeded with the catalog) and its own Inngest dev server. The link goes in the card's report and comment.

@@ -13,6 +13,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { claudeCode } from "./agent";
 import { Cop } from "./cop";
+import { githubCli } from "./github";
 import { localGit } from "./git";
 import { processCard, type Check, type Deps } from "./pipeline";
 import { notionBoard } from "./notion";
@@ -33,6 +34,9 @@ const Config = z.object({
   FACTORY_REVIEWER_MODEL: z.string().default("sonnet"),
   CLAUDE_BIN: z.string().default("claude"),
   FACTORY_PREVIEWS: z.stringbool().default(true),
+  FACTORY_OPEN_PR: z.stringbool().default(true),
+  FACTORY_REMOTE: z.string().default("origin"),
+  GH_BIN: z.string().default("gh"),
   FACTORY_PREVIEW_SLOTS: z.coerce.number().int().min(1).max(9).default(3),
   DATABASE_URL: z.string().default("postgres://postgres:postgres@localhost:5432/amberosmini"),
 });
@@ -64,7 +68,7 @@ if (process.argv.includes("--previews") || process.argv.includes("--stop-preview
 const cfg = Config.parse(process.env);
 
 const check: Check = async (dir) => {
-  const p = Bun.spawn(["bun", "run", "check"], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, MODEL_BRAND: "fake", MODEL_SUPPLIER: "fake", MODEL_PARSER: "fake", MODEL_ASSISTANT: "fake" } });
+  const p = Bun.spawn(["bun", "run", "check"], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, MODEL_BRAND: "fake", MODEL_SUPPLIER: "fake", MODEL_PARSER: "fake", MODEL_ASSISTANT: "fake", INNGEST_DEV: "true" } });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { ok: code === 0, output: `${out}\n${err}` };
 };
@@ -79,6 +83,7 @@ const deps: Deps = {
   models: { coder: cfg.FACTORY_CODER_MODEL, reviewer: cfg.FACTORY_REVIEWER_MODEL },
   maxFixRounds: cfg.FACTORY_MAX_FIX_ROUNDS,
   preview: cfg.FACTORY_PREVIEWS ? previews : undefined,
+  prs: cfg.FACTORY_OPEN_PR ? githubCli({ base: cfg.FACTORY_BASE_BRANCH, remote: cfg.FACTORY_REMOTE, gh: cfg.GH_BIN }) : undefined,
   log: (m) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`),
 };
 
@@ -94,7 +99,7 @@ async function tick() {
   return cards.length;
 }
 
-console.log(`🏭 Factory watching "${deps.lists.todo}" on Notion. Coder: ${cfg.FACTORY_CODER_MODEL} · reviewer: ${cfg.FACTORY_REVIEWER_MODEL} · previews: ${cfg.FACTORY_PREVIEWS ? `${cfg.FACTORY_PREVIEW_SLOTS} slots` : "off"}.`);
+console.log(`🏭 Factory watching "${deps.lists.todo}" on Notion. Coder: ${cfg.FACTORY_CODER_MODEL} · reviewer: ${cfg.FACTORY_REVIEWER_MODEL} · previews: ${cfg.FACTORY_PREVIEWS ? `${cfg.FACTORY_PREVIEW_SLOTS} slots` : "off"} · pull requests: ${cfg.FACTORY_OPEN_PR ? cfg.FACTORY_REMOTE : "off"}.`);
 if (process.argv.includes("--once")) {
   console.log(`Processed ${await tick()} card(s).`);
 } else {

@@ -125,7 +125,8 @@ export function notionBoard(opts: { token: string; database: string; statusPrope
       return Promise.all(
         r.results.map(async (p): Promise<Card> => {
           const title = Object.values(p.properties).find((x) => x.type === "title")?.title?.map((t) => t.plain_text).join("") ?? "Untitled";
-          return { id: p.id, shortLink: p.id.replace(/-/g, "").slice(0, 8), name: title, desc: await body(p.id), url: p.url };
+          // The tail, not the head: page ids in one database share their first characters.
+          return { id: p.id, shortLink: p.id.replace(/-/g, "").slice(-8), name: title, desc: await body(p.id), url: p.url };
         }),
       );
     },

@@ -182,3 +182,51 @@ describe("factory previews", () => {
     expect(preview.list()[0]!.branch).toBe(branchFor(card(1)));
   });
 });
+
+describe("factory pull requests", () => {
+  test("an approved card is pushed and gets a pull request linked from the card", async () => {
+    const opened: { branch: string; title: string; body: string }[] = [];
+    const prs = { open: async (req: { dir: string; branch: string; title: string; body: string }) => (opened.push(req), { url: "https://github.com/acme/repo/pull/7", created: true }) };
+    const { d, comments } = deps({ agent: scripted([approve]), prs });
+    expect(await processCard(card(1), d)).toBe("review");
+    expect(opened[0]).toMatchObject({ branch: branchFor(card(1)), title: "Add feature 1" });
+    expect(opened[0]!.body).toContain("Notion card: https://notion.so/s1");
+    expect(comments.c1!.join("\n")).toContain("🔀 **Pull request** https://github.com/acme/repo/pull/7");
+  });
+
+  test("a card that fails review never gets a pull request", async () => {
+    let calls = 0;
+    const prs = { open: async () => (calls++, { url: "x", created: true }) };
+    const block = JSON.stringify({ approve: false, findings: [{ severity: "blocking", category: "bug", message: "Broken." }] });
+    const { d } = deps({ agent: scripted([block, block]), prs });
+    expect(await processCard(card(2), d)).toBe("blocked");
+    expect(calls).toBe(0);
+  });
+
+  test("a failed push or gh call doesn't block the card; the report says what happened", async () => {
+    const prs = { open: async () => { throw new Error("gh pr create failed: not logged in"); } };
+    const { d, comments } = deps({ agent: scripted([approve]), prs });
+    expect(await processCard(card(3), d)).toBe("review");
+    expect(comments.c3!.join("\n")).toContain("not opened: gh pr create failed: not logged in");
+  });
+
+  test("githubCli pushes the branch and opens the PR, then updates it on the next run", async () => {
+    const { githubCli } = await import("../factory/github");
+    const remote = join(r.dir, "..", "remote.git");
+    await sh(r.dir, "git", "init", "-q", "--bare", remote);
+    await sh(r.dir, "git", "remote", "add", "origin", remote);
+    await sh(r.dir, "git", "push", "-q", "origin", "main");
+    const git = localGit(r.dir, { base: "main", worktrees: r.worktrees });
+    const dir = await git.worktree("card/s9-pr");
+    writeFileSync(join(dir, "x.ts"), "export const x = 1;\n");
+    await git.commitAll(dir, "x");
+    // A fake gh: remembers the PR in a file, like GitHub would.
+    const state = join(r.dir, "..", "pr.txt");
+    const fakeGh = join(r.dir, "..", "gh");
+    writeFileSync(fakeGh, `#!/bin/sh\ncat > /dev/null\nif [ "$2" = view ]; then [ -f ${state} ] && cat ${state}; exit 0; fi\nif [ "$2" = create ]; then echo https://github.com/acme/repo/pull/1 | tee ${state}; fi\nexit 0\n`, { mode: 0o755 });
+    const prs = githubCli({ base: "main", gh: fakeGh });
+    expect(await prs.open({ dir, branch: "card/s9-pr", title: "t", body: "b" })).toEqual({ url: "https://github.com/acme/repo/pull/1", created: true });
+    expect(await sh(r.dir, "git", "--git-dir", remote, "branch", "--list", "card/s9-pr")).toContain("card/s9-pr");
+    expect(await prs.open({ dir, branch: "card/s9-pr", title: "t", body: "b" })).toEqual({ url: "https://github.com/acme/repo/pull/1", created: false });
+  });
+});

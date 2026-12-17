@@ -15,7 +15,8 @@
     "factory:once": "bun factory/run.ts --once",
     "factory:rules": "bun factory/run.ts --rules",
     "docs:sync": "bun factory/docs-sync.ts",
-    "factory:previews": "bun factory/run.ts --previews"
+    "factory:previews": "bun factory/run.ts --previews",
+    "factory:backlog": "bun factory/backlog.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.121",

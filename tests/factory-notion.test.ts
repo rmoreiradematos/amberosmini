@@ -50,7 +50,7 @@ describe("Notion board", () => {
     const calls = fakeNotion();
     const board = notionBoard({ token: "secret", database: DB, statusProperty: "Status" });
     const [card] = await board.cards("To Do");
-    expect(card).toMatchObject({ id: PAGE, name: "Match SKUs", shortLink: "aaaaaaaa" });
+    expect(card).toMatchObject({ id: PAGE, name: "Match SKUs", shortLink: "eeeeeeee" });
     expect(card!.desc).toBe("## Done when\n- 0PP027 → OPP027");
     const query = calls.find((c) => c.path.endsWith("/query"))!;
     expect(query.body.filter).toEqual({ property: "Status", status: { equals: "To Do" } });
@@ -117,5 +117,33 @@ describe("docs sync", () => {
     expect(calls.some((c) => c.method === "DELETE" && c.path === "/blocks/old_1")).toBe(true);
     const planAppend = calls.find((c) => c.method === "PATCH" && c.path === "/blocks/plan_page/children")!;
     expect(planAppend.body.children[0].heading_1.rich_text[0].text.content).toBe("docs/PLAN.md");
+  });
+});
+
+describe("backlog", () => {
+  test("every ## section of BACKLOG.md becomes a Triage card; existing titles are skipped", async () => {
+    const { parseBacklog, createBacklogCards } = await import("../factory/backlog");
+    const cards = parseBacklog(await Bun.file(new URL("../docs/BACKLOG.md", import.meta.url)).text());
+    expect(cards.length).toBeGreaterThan(10);
+    expect(cards.every((c) => c.body.includes("Acceptance criteria"))).toBe(true);
+
+    const posted: any[] = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      const path = url.replace("https://api.notion.com/v1", "");
+      const body = init.body ? JSON.parse(String(init.body)) : undefined;
+      const json = (x: unknown) => new Response(JSON.stringify(x));
+      if (path.startsWith("/databases/")) return json({ data_sources: [{ id: "ds1" }] });
+      if (path === "/data_sources/ds1") return json({ properties: { Name: { type: "title" }, Status: { type: "status" } } });
+      if (path === "/data_sources/ds1/query") return json({ has_more: false, next_cursor: null, results: [{ properties: { Name: { type: "title", title: [{ plain_text: cards[0]!.title }] } } }] });
+      if (path === "/pages") return (posted.push(body), json({ id: `p${posted.length}` }));
+      return json({});
+    }) as typeof fetch;
+
+    const n = await createBacklogCards({ token: "t", database: "1f2e3d4c5b6a79881f2e3d4c5b6a7988", statusProperty: "Status", status: "Triage", cards });
+    expect(n).toBe(cards.length - 1);
+    expect(posted[0].parent).toEqual({ type: "data_source_id", data_source_id: "ds1" });
+    expect(posted[0].properties.Status).toEqual({ status: { name: "Triage" } });
+    expect(posted[0].properties.Name.title[0].text.content).toBe(cards[1]!.title);
+    expect(posted[0].children.length).toBeGreaterThan(0);
   });
 });
