@@ -5,6 +5,8 @@
 export interface PullRequests {
   /** Pushes the branch and opens its pull request, or updates the one already open. Returns its URL. */
   open(req: { dir: string; branch: string; title: string; body: string }): Promise<{ url: string; created: boolean }>;
+  /** Adds a comment to the branch's pull request. */
+  comment(req: { dir: string; branch: string; body: string }): Promise<void>;
 }
 
 async function run(cwd: string, cmd: string[], stdin?: string) {
@@ -32,6 +34,10 @@ export function githubCli(opts: { base: string; remote?: string; gh?: string }):
       if (!create.ok) throw new Error(`gh pr create failed: ${create.err || create.out}`);
       const url = create.out.split("\n").find((l) => l.startsWith("https://")) ?? create.out;
       return { url, created: true };
+    },
+    async comment({ dir, branch, body }) {
+      const r = await run(dir, [gh, "pr", "comment", branch, "--body-file", "-"], body);
+      if (!r.ok) throw new Error(`gh pr comment failed: ${r.err}`);
     },
   };
 }

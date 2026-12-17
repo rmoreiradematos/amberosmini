@@ -186,7 +186,7 @@ describe("factory previews", () => {
 describe("factory pull requests", () => {
   test("an approved card is pushed and gets a pull request linked from the card", async () => {
     const opened: { branch: string; title: string; body: string }[] = [];
-    const prs = { open: async (req: { dir: string; branch: string; title: string; body: string }) => (opened.push(req), { url: "https://github.com/acme/repo/pull/7", created: true }) };
+    const prs = { open: async (req: { dir: string; branch: string; title: string; body: string }) => (opened.push(req), { url: "https://github.com/acme/repo/pull/7", created: true }), comment: async () => {} };
     const { d, comments } = deps({ agent: scripted([approve]), prs });
     expect(await processCard(card(1), d)).toBe("review");
     expect(opened[0]).toMatchObject({ branch: branchFor(card(1)), title: "Add feature 1" });
@@ -196,7 +196,7 @@ describe("factory pull requests", () => {
 
   test("a card that fails review never gets a pull request", async () => {
     let calls = 0;
-    const prs = { open: async () => (calls++, { url: "x", created: true }) };
+    const prs = { open: async () => (calls++, { url: "x", created: true }), comment: async () => {} };
     const block = JSON.stringify({ approve: false, findings: [{ severity: "blocking", category: "bug", message: "Broken." }] });
     const { d } = deps({ agent: scripted([block, block]), prs });
     expect(await processCard(card(2), d)).toBe("blocked");
@@ -204,7 +204,7 @@ describe("factory pull requests", () => {
   });
 
   test("a failed push or gh call doesn't block the card; the report says what happened", async () => {
-    const prs = { open: async () => { throw new Error("gh pr create failed: not logged in"); } };
+    const prs = { open: async () => { throw new Error("gh pr create failed: not logged in"); }, comment: async () => {} };
     const { d, comments } = deps({ agent: scripted([approve]), prs });
     expect(await processCard(card(3), d)).toBe("review");
     expect(comments.c3!.join("\n")).toContain("not opened: gh pr create failed: not logged in");
@@ -228,5 +228,185 @@ describe("factory pull requests", () => {
     expect(await prs.open({ dir, branch: "card/s9-pr", title: "t", body: "b" })).toEqual({ url: "https://github.com/acme/repo/pull/1", created: true });
     expect(await sh(r.dir, "git", "--git-dir", remote, "branch", "--list", "card/s9-pr")).toContain("card/s9-pr");
     expect(await prs.open({ dir, branch: "card/s9-pr", title: "t", body: "b" })).toEqual({ url: "https://github.com/acme/repo/pull/1", created: false });
+  });
+});
+
+describe("cards already in Review", () => {
+  test("each gets the security review first, then its pull request, once", async () => {
+    const { finishReviewCards } = await import("../factory/pipeline");
+    const opened: string[] = [];
+    const prComments: string[] = [];
+    const prs = { open: async (req: { branch: string; body: string }) => (opened.push(req.body), { url: "https://github.com/acme/repo/pull/3", created: true }), comment: async (r: { body: string }) => void prComments.push(r.body) };
+    let reviews = 0;
+    const security = async () => (reviews++, { status: "pass" as const, comment: "🛡️ No blocking findings.", costUsd: 0.2 });
+    const { d, comments } = deps({ agent: scripted([approve]) });
+    await processCard(card(1), d); // reached Review before PRs and security existed
+    Object.assign(d, { prs, security });
+    const state = new Map();
+    const ghost = card(2); // in Review but never built: no branch
+    expect(await finishReviewCards([card(1), ghost], d, state)).toBe("ok");
+    await finishReviewCards([card(1), ghost], d, state);
+    expect(reviews).toBe(1);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toContain("🛡️ No blocking findings.");
+    expect(state.get("c1")).toEqual({ security: "pass", pr: "https://github.com/acme/repo/pull/3" });
+    expect(comments.c1!.at(-1)).toBe("🔀 Pull request opened: https://github.com/acme/repo/pull/3");
+    expect(comments.c2).toBeUndefined();
+  });
+
+  test("a card with a PR but no security review gets one, posted on the PR; a blocking result moves it to Blocked", async () => {
+    const { finishReviewCards } = await import("../factory/pipeline");
+    const prComments: string[] = [];
+    const prs = { open: async () => ({ url: "x", created: true }), comment: async (r: { body: string }) => void prComments.push(r.body) };
+    const security = async () => ({ status: "blocked" as const, comment: "🛡️ 1 blocking finding: SQL injection in quotes.ts:12", costUsd: 0.2 });
+    const { d, where } = deps({ agent: scripted([approve]) });
+    await processCard(card(1), d);
+    Object.assign(d, { prs, security });
+    const state = new Map([["c1", { pr: "https://github.com/acme/repo/pull/1" }]]);
+    await finishReviewCards([card(1)], d, state);
+    expect(prComments[0]).toContain("SQL injection");
+    expect(where.get("c1")).toBe("Blocked");
+  });
+});
+
+describe("security review (mandatory)", () => {
+  const pass = { status: "pass" as const, comment: "🛡️ **Security review** no blocking findings.", costUsd: 0.1 };
+  const blocked = { status: "blocked" as const, comment: "🛡️ 1 blocking finding: path traversal in upload.ts:9", costUsd: 0.1 };
+
+  test("a passing review goes into the report and the pull request", async () => {
+    const opened: string[] = [];
+    const prs = { open: async (r: { body: string }) => (opened.push(r.body), { url: "u", created: true }), comment: async () => {} };
+    const { d, comments } = deps({ agent: scripted([approve]), prs, security: async () => pass });
+    expect(await processCard(card(1), d)).toBe("review");
+    expect(opened[0]).toContain("no blocking findings");
+    expect(comments.c1!.join("\n")).toContain("🛡️ **Security review**");
+  });
+
+  test("a blocking finding gets one fix round, a new commit, and a second review", async () => {
+    const results = [blocked, pass];
+    const calls: string[] = [];
+    const agent = scripted([approve], (req) => calls.push(req.prompt.slice(0, 40)));
+    const { d } = deps({ agent, security: async () => results.shift()! });
+    expect(await processCard(card(1), d)).toBe("review");
+    expect(calls.some((c) => c.startsWith("The security review blocked"))).toBe(true);
+    const log = await sh(r.dir, "git", "log", "--format=%s", branchFor(card(1)));
+    expect(log.split("\n")[0]).toBe("Security review fixes");
+  });
+
+  test("still blocked, or a review that didn't complete, blocks the card: no pull request", async () => {
+    for (const second of [blocked, { status: "failed" as const, comment: "review not completed", costUsd: 0 }]) {
+      let prs = 0;
+      const results = [blocked, second];
+      const { d, where } = deps({ agent: scripted([approve]), security: async () => results.shift()!, prs: { open: async () => (prs++, { url: "u", created: true }), comment: async () => {} } });
+      const c = card(Math.floor(Math.random() * 1e6));
+      expect(await processCard(c, d)).toBe("blocked");
+      expect(where.get(c.id)).toBe("Blocked");
+      expect(prs).toBe(0);
+    }
+  });
+
+  test("the real Cloudflare skill: packet, read-only reviewer, gate", async () => {
+    const { cloudflareSecurity } = await import("../factory/security");
+    const git = localGit(r.dir, { base: "main", worktrees: r.worktrees });
+    const dir = await git.worktree("card/sec-real");
+    writeFileSync(join(dir, "upload.ts"), "export function read(p: string) { return Bun.file(p).text(); }\n");
+    await git.commitAll(dir, "upload");
+    const seen: { tools: string[]; prompt: string }[] = [];
+    const finding = { title: "Path traversal", severity: "high", confidence: "high", change: "introduced", category: "path-traversal", file: "upload.ts", line: 1, attacker: "a user", path: "p reaches Bun.file", missing_control: "no path check", impact: "reads any file", fix: "resolve and check the root" };
+    const answers = [JSON.stringify({ findings: [finding] }), JSON.stringify({ findings: [] })];
+    const agent = (async (req: { tools: string[]; prompt: string }) => (seen.push(req), { ok: true, text: answers.shift()!, costUsd: 0.3, turns: 2 })) as never;
+    const review = cloudflareSecurity({ home: join(r.dir, "..", "skill-home"), agent, model: "opus" });
+    const first = await review({ dir, base: "main" });
+    expect(first.status).toBe("blocked");
+    expect((first as { comment: string }).comment).toContain("Path traversal");
+    expect(seen[0]!.tools).toEqual(["Read", "Glob", "Grep"]);
+    expect(seen[0]!.prompt).toContain("upload.ts");
+    expect((await review({ dir, base: "main" })).status).toBe("pass");
+  }, 120_000);
+});
+
+describe("usage limit", () => {
+  test("a limit in the middle of the build pauses the card; the next run continues the same session", async () => {
+    const { limitResetsAt } = await import("../factory/agent");
+    const reqs: { prompt: string; resume?: string; system: string }[] = [];
+    let limitOnce = true;
+    const base = scripted([approve]);
+    const agent = (async (req: Parameters<typeof base>[0]) => {
+      reqs.push(req);
+      if (limitOnce && !req.system.startsWith("You review")) {
+        limitOnce = false;
+        return { ok: false, text: "Claude AI usage limit reached|1797480000", costUsd: 0.5, turns: 4, sessionId: "sess-1", limited: { resetsAt: limitResetsAt("Claude AI usage limit reached|1797480000") } };
+      }
+      return base(req);
+    }) as typeof base;
+    const progress = new Map<string, unknown>();
+    const store = { get: (id: string) => progress.get(id) as never, set: (id: string, p: unknown) => void progress.set(id, structuredClone(p)), clear: (id: string) => void progress.delete(id) };
+    const { d, where, comments } = deps({ agent, progress: store });
+    expect(await processCard(card(1), d)).toBe("paused");
+    expect(where.get("c1")).toBe("Doing");
+    expect(comments.c1!.at(-1)).toContain("⏸ Paused");
+    expect((progress.get("c1") as { sessionId: string; pausedUntil: number })).toMatchObject({ sessionId: "sess-1", pausedUntil: 1797480000000 });
+
+    expect(await processCard(card(1), d)).toBe("review");
+    const resumed = reqs[1]!;
+    expect(resumed.resume).toBe("sess-1");
+    expect(resumed.prompt).toContain("stopped by the usage limit");
+    expect(comments.c1!.some((c) => c.startsWith("▶️ Resuming"))).toBe(true);
+    expect(progress.has("c1")).toBe(false);
+  });
+
+  test("a limit during the review keeps the finished build and checks", async () => {
+    let coderRuns = 0;
+    let limitReview = true;
+    const base = scripted([approve, approve]);
+    const agent = (async (req: Parameters<typeof base>[0]) => {
+      if (req.system.startsWith("You review") && limitReview) {
+        limitReview = false;
+        return { ok: false, text: "You've hit your limit · resets 3am", costUsd: 0, turns: 0, limited: {} };
+      }
+      if (!req.system.startsWith("You review")) coderRuns++;
+      return base(req);
+    }) as typeof base;
+    const m = new Map<string, unknown>();
+    const store = { get: (id: string) => m.get(id) as never, set: (id: string, p: unknown) => void m.set(id, structuredClone(p)), clear: (id: string) => void m.delete(id) };
+    let checks = 0;
+    const { d } = deps({ agent, progress: store, check: async () => (checks++, { ok: true, output: "" }) });
+    expect(await processCard(card(1), d)).toBe("paused");
+    expect(await processCard(card(1), d)).toBe("review");
+    expect(coderRuns).toBe(1);
+    expect(checks).toBe(1);
+  });
+
+  test("a limit during the security review pauses instead of blocking", async () => {
+    const { d, where } = deps({ agent: scripted([approve]), security: async () => ({ status: "limited" as const, costUsd: 0 }) });
+    expect(await processCard(card(1), d)).toBe("paused");
+    expect(where.get("c1")).toBe("Doing");
+  });
+
+  test("reset times: epoch after a pipe, or a clock time", async () => {
+    const { limitResetsAt, isUsageLimit } = await import("../factory/agent");
+    expect(limitResetsAt("Claude AI usage limit reached|1797480000")).toBe(1797480000000);
+    const now = new Date(2026, 11, 17, 1, 0);
+    expect(new Date(limitResetsAt("5-hour limit reached ∙ resets 3am", now)!).getHours()).toBe(3);
+    expect(new Date(limitResetsAt("resets 3:30pm", now)!).getMinutes()).toBe(30);
+    expect(limitResetsAt("no time here")).toBeUndefined();
+    expect(isUsageLimit("You've hit your limit · resets 3am")).toBe(true);
+    expect(isUsageLimit("You've hit your 5-hour limit · resets 4:20am (America/Sao_Paulo)")).toBe(true);
+    expect(new Date(limitResetsAt("You've hit your 5-hour limit · resets 4:20am (America/Sao_Paulo)", now)!).getMinutes()).toBe(20);
+    expect(isUsageLimit("TypeError: x is undefined")).toBe(false);
+  });
+});
+
+describe("commits in a real worktree", () => {
+  test("a repo that gitignores node_modules (the symlinked one included) still commits", async () => {
+    writeFileSync(join(r.dir, ".gitignore"), "node_modules\n");
+    await sh(r.dir, "git", "add", "-A");
+    await sh(r.dir, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore deps");
+    await Bun.$`mkdir -p ${r.dir}/node_modules`.quiet();
+    const git = localGit(r.dir, { base: "main", worktrees: r.worktrees });
+    const dir = await git.worktree("card/deps");
+    writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
+    expect((await git.changes(dir)).changed).toEqual(["a.ts"]);
+    expect(await git.commitAll(dir, "a")).toMatch(/^[0-9a-f]{7,}$/);
   });
 });

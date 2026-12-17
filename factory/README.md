@@ -25,9 +25,23 @@ To Do ─▶ Doing ─▶ worktree + branch card/<id>-<title>
 - **Edited existing tests are flagged on the card** even if the reviewer misses it, because "the agent rewrote the test until it passed" is the classic failure.
 - **The report**, appended to the card's page: the coder's summary, checks, reviewer verdict and nits, changed files, how to review and merge, and the estimated cost.
 
+## Security review (mandatory)
+
+Every change goes through [Cloudflare's security-audit skill](https://github.com/cloudflare/security-audit-skill) in diff review mode before it can become a pull request: the skill builds a packet of its instructions and the change, one Claude Code session with read-only tools (Read, Glob, Grep: no shell, no writes, no network) reviews it, and the skill's own gate decides.
+
+- **Pass** (or nothing to review): the result goes into the report and the pull request.
+- **Blocking finding:** the coder gets one round to fix it, the fix is committed, and the review runs again. Still blocking, or a review that didn't complete: the card goes to Blocked and no pull request is opened. It fails closed.
+- Cards that were already in Review get the review too before their pull request; for one that already had a pull request, the result is posted on it.
+- The skill is cloned once into `.factory/security-audit-skill`, pinned to one commit, outside every worktree, so a change can't edit the instructions that review it.
+- `FACTORY_SECURITY_MODEL` (default `opus`; the skill recommends the strongest model) and `FACTORY_SECURITY_FAIL_ON` (default `high`). A threat model file (`THREAT-MODEL.md`, see the skill's docs) makes the review sharper; write it as the owner.
+
+## When the usage limit runs out
+
+Every finished stage of a card (build, checks, review, commit, security) is written to `.factory/progress.json`. When the plan's usage limit stops an agent, the card stays in Doing with a "⏸ Paused" comment, the factory stops taking new cards, waits until the reset time Claude reports (or `FACTORY_LIMIT_RETRY_MINUTES`, default 30, when it doesn't say), and resumes that card from the stage where it stopped. An interrupted build continues its own Claude Code session (`--resume`), with everything it had read and done. Restarting the factory keeps all of this: `.factory/paused.json` says which card to resume.
+
 ## Pull requests
 
-When a card passes the checks and the reviewer approves it, the factory pushes its branch and opens a pull request against `main` with the card's report as the description and a link back to the Notion card. Retrying a card updates the same pull request. A card that is blocked never gets one.
+When a card passes the checks, the reviewer and the security review, the factory pushes its branch and opens a pull request against `main` with the card's report as the description and a link back to the Notion card. Retrying a card updates the same pull request. A card that is blocked never gets one.
 
 - Uses your own `git` remote and the GitHub CLI login: `brew install gh && gh auth login` once. The factory holds no GitHub token.
 - If the push or `gh` fails, the card still goes to Review and the report says why.

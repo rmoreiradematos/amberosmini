@@ -96,3 +96,12 @@ describe("preview environments", () => {
     expect(f.running.size).toBe(3);
   });
 });
+
+test("a preview that can't reach Postgres says so", async () => {
+  const f = fakeRuntime();
+  const refused = Object.assign(new AggregateError([new Error("connect ECONNREFUSED ::1:5432"), new Error("connect ECONNREFUSED 127.0.0.1:5432")], ""), { code: "ECONNREFUSED" });
+  const m = manager({ ...f.rt, createDb: async () => { throw refused; } });
+  const r = await m.start(card(1), "card/s1-one", "/w/1");
+  expect(r.error).toContain("Postgres isn't reachable");
+  expect(r.error).toContain("bun run db:up");
+});

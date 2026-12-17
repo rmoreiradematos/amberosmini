@@ -4,11 +4,40 @@ import type { Git } from "./git";
 import type { Board, Card } from "./board";
 import type { PullRequests } from "./github";
 import type { PreviewManager } from "./preview";
+import type { SecurityResult, SecurityReview } from "./security";
 
 export type Lists = { todo: string; doing: string; review: string; blocked: string };
 export type Check = (dir: string) => Promise<{ ok: boolean; output: string }>;
 export type Finding = { severity: "blocking" | "nit"; category: string; file?: string; message: string };
-export type Deps = { board: Board; agent: Agent; git: Git; cop: Cop; check: Check; lists: Lists; models: { coder: string; reviewer: string }; maxFixRounds: number; log?: (msg: string) => void; preview?: PreviewManager; prs?: PullRequests };
+export type Deps = {
+  board: Board; agent: Agent; git: Git; cop: Cop; check: Check; lists: Lists; models: { coder: string; reviewer: string }; maxFixRounds: number; log?: (msg: string) => void; preview?: PreviewManager; prs?: PullRequests;
+  prOpened?: (cardId: string, url: string, security?: ReviewState["security"]) => void;
+  /** Mandatory when set: no pull request without a passing security review. */
+  security?: SecurityReview;
+  /** Where a card stopped, so a run cut short by the usage limit picks up from there. */
+  progress?: ProgressStore;
+  base?: string;
+};
+
+export type Stage = "build" | "checks" | "review" | "commit" | "security";
+export type Progress = { done: Stage[]; sessionId?: string; summary?: string; sha?: string; reviewNits?: string[]; cost?: number; pausedUntil?: number };
+export interface ProgressStore {
+  get(cardId: string): Progress | undefined;
+  set(cardId: string, p: Progress): void;
+  clear(cardId: string): void;
+}
+
+/** The plan's usage limit stopped an agent: the card waits in Doing and resumes from `progress`. */
+export class UsageLimitError extends Error {
+  constructor(public resetsAt?: number) {
+    super(`Claude's usage limit was reached${resetsAt ? `; it resets at ${new Date(resetsAt).toLocaleString()}` : ""}.`);
+  }
+}
+
+const memoryProgress = (): ProgressStore => {
+  const m = new Map<string, Progress>();
+  return { get: (id) => m.get(id), set: (id, p) => void m.set(id, p), clear: (id) => void m.delete(id) };
+};
 
 const CODER_SYSTEM = `You are an engineer in a software factory. A card on the team's Notion board is your ticket.
 - Read docs/PLAN.md and docs/DECISIONS.md first; follow the module boundaries and conventions you find in the code.
@@ -56,69 +85,133 @@ export function changedExistingTests(changed: string[], added: Set<string>) {
   return changed.filter((f) => /^tests\/|\.test\.ts$/.test(f) && !added.has(f));
 }
 
-/** One card, start to finish. Returns where the card ended. */
-export async function processCard(card: Card, d: Deps): Promise<"review" | "blocked"> {
+/**
+ * One card, start to finish: build, checks, review, commit, security review,
+ * preview, pull request. Each finished stage is recorded, so a card stopped by
+ * the usage limit resumes where it was instead of starting over.
+ */
+export async function processCard(card: Card, d: Deps): Promise<"review" | "blocked" | "paused"> {
   const log = d.log ?? (() => {});
   const branch = branchFor(card);
-  let cost = 0;
+  const store = d.progress ?? memoryProgress();
+  const p: Progress = store.get(card.id) ?? { done: [] };
+  const resuming = p.done.length > 0 || !!p.sessionId;
+  const save = () => store.set(card.id, p);
+  const did = (stage: Stage) => p.done.includes(stage);
+  const finish = (stage: Stage) => {
+    if (!did(stage)) p.done.push(stage);
+    p.sessionId = undefined;
+    save();
+  };
+  p.cost ??= 0;
+
   await d.board.move(card.id, d.lists.doing);
-  await d.board.comment(card.id, `🏭 Picked up by the factory. Working on branch \`${branch}\`.`);
-  log(`→ ${card.name} (${branch})`);
+  await d.board.comment(card.id, resuming ? `▶️ Resuming after the usage limit, from “${["build", "checks", "review", "commit", "security"].find((s) => !did(s as Stage)) ?? "pull request"}”.` : `🏭 Picked up by the factory. Working on branch \`${branch}\`.`);
+  log(`${resuming ? "↻" : "→"} ${card.name} (${branch})`);
 
   try {
     const dir = await d.git.worktree(branch);
     const rules = d.cop.prompt();
-    const coder = (prompt: string) => d.agent({ cwd: dir, prompt, system: [CODER_SYSTEM, rules].filter(Boolean).join("\n\n"), tools: CODER_TOOLS, model: d.models.coder, maxTurns: 60 });
+    /** Every agent call goes through here: a usage limit saves the session and pauses the card. */
+    const call = async (req: Parameters<Deps["agent"]>[0]) => {
+      const run = await d.agent(req);
+      p.cost! += run.costUsd;
+      if (run.limited) {
+        p.sessionId = run.sessionId ?? p.sessionId;
+        save();
+        throw new UsageLimitError(run.limited.resetsAt);
+      }
+      return run;
+    };
+    const coder = (prompt: string, resume?: string) => call({ cwd: dir, prompt, system: [CODER_SYSTEM, rules].filter(Boolean).join("\n\n"), tools: CODER_TOOLS, model: d.models.coder, maxTurns: 60, resume });
 
-    // 1. Build.
-    let run = await coder(ticket(card));
-    cost += run.costUsd;
-    const summary = run.text;
-    if (!run.ok) throw new Error(`The coder stopped: ${run.text.slice(0, 500)}`);
-
-    // 2. Checks, with fix rounds fed by the failure output.
-    let check = await d.check(dir);
-    for (let round = 1; !check.ok && round <= d.maxFixRounds; round++) {
-      const rule = d.cop.record(card.shortLink, signatureOfCheck(check.output), check.output.slice(-400));
-      if (rule) await d.board.comment(card.id, `🚓 AmberCop: “${rule.signature}” happened on ${rule.seen} cards. New rule for every card: ${rule.rule}`);
-      log(`  checks failed, fix round ${round}`);
-      run = await coder(`\`bun run check\` fails. Fix the cause, not the test.\n\n${check.output.slice(-6000)}\n\nThe card, again:\n${ticket(card)}`);
-      cost += run.costUsd;
-      check = await d.check(dir);
+    // 1. Build. An interrupted build continues its own session, with everything it had read and done.
+    if (!did("build")) {
+      const run = p.sessionId
+        ? await coder(`You were stopped by the usage limit in the middle of this card. Continue from where you were; the worktree has your work so far. Finish the card and run \`bun run check\`.\n\n${ticket(card)}`, p.sessionId)
+        : await coder(ticket(card));
+      if (!run.ok) throw new Error(`The coder stopped: ${run.text.slice(0, 500)}`);
+      p.summary = run.text;
+      finish("build");
     }
-    if (!check.ok) throw new Error(`Checks still fail after ${d.maxFixRounds} fix rounds:\n${check.output.slice(-1500)}`);
+
+    // 2. Checks, with fix rounds fed by the failure output. Running the checks costs nothing, so a resume runs them again.
+    if (!did("checks")) {
+      let check = await d.check(dir);
+      for (let round = 1; !check.ok && round <= d.maxFixRounds; round++) {
+        const rule = d.cop.record(card.shortLink, signatureOfCheck(check.output), check.output.slice(-400));
+        if (rule) await d.board.comment(card.id, `🚓 AmberCop: “${rule.signature}” happened on ${rule.seen} cards. New rule for every card: ${rule.rule}`);
+        log(`  checks failed, fix round ${round}`);
+        await coder(`\`bun run check\` fails. Fix the cause, not the test.\n\n${check.output.slice(-6000)}\n\nThe card, again:\n${ticket(card)}`);
+        check = await d.check(dir);
+      }
+      if (!check.ok) throw new Error(`Checks still fail after ${d.maxFixRounds} fix rounds:\n${check.output.slice(-1500)}`);
+      finish("checks");
+    }
 
     // 3. Review by a second agent, then one round to fix what it blocks on.
-    const reviewer = () => d.agent({ cwd: dir, prompt: `Review the change for this card.\n\n${ticket(card)}`, system: REVIEWER_SYSTEM, tools: REVIEWER_TOOLS, model: d.models.reviewer, maxTurns: 25 });
-    let rv = await reviewer();
-    cost += rv.costUsd;
-    let review = parseReview(rv.text);
-    const blocking = review.findings.filter((f) => f.severity === "blocking");
-    for (const f of blocking) {
-      const rule = d.cop.record(card.shortLink, f.category, f.message);
-      if (rule) await d.board.comment(card.id, `🚓 AmberCop: “${rule.signature}” happened on ${rule.seen} cards. New rule for every card: ${rule.rule}`);
-    }
-    if (blocking.length) {
-      log(`  review blocked (${blocking.length}), fixing`);
-      run = await coder(`A reviewer blocked your change. Fix these, then run \`bun run check\`:\n${blocking.map((f) => `- [${f.category}] ${f.file ?? ""} ${f.message}`).join("\n")}`);
-      cost += run.costUsd;
-      check = await d.check(dir);
-      if (!check.ok) throw new Error(`Checks fail after the review fixes:\n${check.output.slice(-1500)}`);
-      rv = await reviewer();
-      cost += rv.costUsd;
-      review = parseReview(rv.text);
-      if (!review.approve) throw new Error(`The reviewer still blocks:\n${review.findings.map((f) => `- [${f.category}] ${f.message}`).join("\n")}`);
+    if (!did("review")) {
+      const reviewer = () => call({ cwd: dir, prompt: `Review the change for this card.\n\n${ticket(card)}`, system: REVIEWER_SYSTEM, tools: REVIEWER_TOOLS, model: d.models.reviewer, maxTurns: 25 });
+      let review = parseReview((await reviewer()).text);
+      const blocking = review.findings.filter((f) => f.severity === "blocking");
+      for (const f of blocking) {
+        const rule = d.cop.record(card.shortLink, f.category, f.message);
+        if (rule) await d.board.comment(card.id, `🚓 AmberCop: “${rule.signature}” happened on ${rule.seen} cards. New rule for every card: ${rule.rule}`);
+      }
+      if (blocking.length) {
+        log(`  review blocked (${blocking.length}), fixing`);
+        await coder(`A reviewer blocked your change. Fix these, then run \`bun run check\`:\n${blocking.map((f) => `- [${f.category}] ${f.file ?? ""} ${f.message}`).join("\n")}`);
+        const check = await d.check(dir);
+        if (!check.ok) throw new Error(`Checks fail after the review fixes:\n${check.output.slice(-1500)}`);
+        review = parseReview((await reviewer()).text);
+        if (!review.approve) throw new Error(`The reviewer still blocks:\n${review.findings.map((f) => `- [${f.category}] ${f.message}`).join("\n")}`);
+      }
+      p.reviewNits = review.findings.filter((f) => f.severity === "nit").map((f) => f.message);
+      finish("review");
     }
 
-    // 4. Commit on the card's branch and hand over to a person.
+    // 4. Commit on the card's branch.
     const { changed, added } = await d.git.changes(dir);
-    if (!changed.length) throw new Error("The coder finished without changing any file.");
+    if (!did("commit")) {
+      if (!changed.length) throw new Error("The coder finished without changing any file.");
+      p.sha = await d.git.commitAll(dir, `${card.name}\n\nCard: ${card.url}`);
+      finish("commit");
+    }
     const stat = await d.git.diffStat(dir);
     const touchedTests = changedExistingTests(changed, new Set(added));
-    const sha = await d.git.commitAll(dir, `${card.name}\n\nCard: ${card.url}`);
-    const nits = review.findings.filter((f) => f.severity === "nit");
 
-    // 5. A preview environment running this branch, so the card can be tested by clicking, not just read.
+    // 5. The mandatory security review (Cloudflare security-audit, diff mode), with one round to fix what it blocks on.
+    let security: SecurityResult | undefined;
+    if (d.security && !did("security")) {
+      log("  security review");
+      security = await d.security({ dir, base: d.base ?? "main" });
+      if (security.status === "limited") {
+        p.cost! += security.costUsd;
+        save();
+        throw new UsageLimitError(security.resetsAt);
+      }
+      if (security.status === "blocked") {
+        log("  security review blocked, fixing");
+        await coder(`The security review blocked your change. Fix every blocking finding below (the real cause, not the check), then run \`bun run check\`.\n\n${security.comment.slice(0, 8000)}`);
+        const check = await d.check(dir);
+        if (!check.ok) throw new Error(`Checks fail after the security fixes:\n${check.output.slice(-1500)}`);
+        p.cost! += security.costUsd;
+        p.sha = await d.git.commitAll(dir, `Security review fixes\n\nCard: ${card.url}`).catch((e: Error) => {
+          if (/nothing to commit/.test(e.message)) return p.sha!;
+          throw e;
+        });
+        save();
+        security = await d.security({ dir, base: d.base ?? "main" });
+        if (security.status === "limited") throw new UsageLimitError(security.resetsAt);
+      }
+      if (security.status === "blocked" || security.status === "failed")
+        throw new Error(`The security review ${security.status === "blocked" ? "still blocks" : "didn't complete, so the change can't go out"}:\n\n${security.comment.slice(0, 3000)}`);
+      p.cost! += security.costUsd;
+      finish("security");
+    }
+    const securityLine = security && security.status !== "limited" ? security.comment.trim() : did("security") ? "🛡️ **Security review** passed before the usage-limit pause." : "";
+
+    // 6. A preview environment running this branch, so the card can be tested by clicking, not just read.
     let previewLine = "";
     if (d.preview) {
       log("  starting preview");
@@ -128,25 +221,28 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
         ? `🔍 **Preview** ${pv.preview.url} · API :${pv.preview.ports.api} · Inngest ${`http://localhost:${pv.preview.ports.inngest}`} · its own database (${pv.preview.db}). It stops when the card leaves Review.`
         : `⚠️ **Preview** didn't start: ${pv.error}`;
     }
+    const nits = p.reviewNits ?? [];
     const body = [
-      `✅ Ready for your review · branch \`${branch}\` · commit ${sha}`,
+      `✅ Ready for your review · branch \`${branch}\` · commit ${p.sha}`,
       previewLine,
-      `**What the coder says**\n${summary.slice(0, 3000)}`,
+      `**What the coder says**\n${(p.summary ?? "").slice(0, 3000)}`,
       `**Checks** \`bun run check\` passed.`,
-      `**Reviewer** approved${nits.length ? ` with ${nits.length} nit${nits.length === 1 ? "" : "s"}:\n${nits.map((f) => `- ${f.message}`).join("\n")}` : "."}`,
+      `**Reviewer** approved${nits.length ? ` with ${nits.length} nit${nits.length === 1 ? "" : "s"}:\n${nits.map((n) => `- ${n}`).join("\n")}` : "."}`,
+      securityLine,
       touchedTests.length ? `⚠️ **Existing tests changed** (check these first):\n${touchedTests.map((f) => `- ${f}`).join("\n")}` : "",
       `**Files**\n\`\`\`\n${stat}\n\`\`\``,
-      `Review: \`git diff main...${branch}\` · Merge: \`git merge ${branch}\` · Cost: $${cost.toFixed(2)}`,
+      `Review: \`git diff main...${branch}\` · Merge: \`git merge ${branch}\` · Cost: $${p.cost!.toFixed(2)}`,
     ]
       .filter(Boolean)
       .join("\n\n");
 
-    // 6. Everything passed and the reviewer approved: open the pull request for a person to merge.
+    // 7. Everything passed, including security: open the pull request for a person to merge.
     let prLine = "";
     if (d.prs) {
       try {
         const pr = await d.prs.open({ dir, branch, title: card.name, body: `${body}\n\n---\nNotion card: ${card.url}\n\n_Opened by the AmberOS software factory._` });
         prLine = `🔀 **Pull request** ${pr.url}`;
+        d.prOpened?.(card.id, pr.url, security && security.status !== "limited" ? security.status : did("security") ? "pass" : undefined);
         log(`  ${pr.created ? "opened" : "updated"} ${pr.url}`);
       } catch (e) {
         prLine = `⚠️ **Pull request** not opened: ${(e as Error).message.slice(0, 500)}. The commit is on \`${branch}\`; push it by hand.`;
@@ -155,16 +251,84 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
     const report = [body.split("\n\n")[0], prLine, ...body.split("\n\n").slice(1)].filter(Boolean).join("\n\n");
     if (d.board.report) {
       await d.board.report(card.id, report);
-      await d.board.comment(card.id, `✅ Ready for your review on \`${branch}\` (${sha}).${previewLine.startsWith("🔍") ? ` Try it: ${previewLine.match(/http:\/\/localhost:\d+/)![0]}` : ""}${prLine.startsWith("🔀") ? ` PR: ${prLine.replace("🔀 **Pull request** ", "")}` : ""} The full report is at the end of this page.`);
+      await d.board.comment(card.id, `✅ Ready for your review on \`${branch}\` (${p.sha}).${previewLine.startsWith("🔍") ? ` Try it: ${previewLine.match(/http:\/\/localhost:\d+/)![0]}` : ""}${prLine.startsWith("🔀") ? ` PR: ${prLine.replace("🔀 **Pull request** ", "")}` : ""} The full report is at the end of this page.`);
     } else await d.board.comment(card.id, report);
     await d.board.move(card.id, d.lists.review);
-    log(`  ✓ review (${sha})`);
+    store.clear(card.id);
+    log(`  ✓ review (${p.sha})`);
     return "review";
   } catch (e) {
+    if (e instanceof UsageLimitError) {
+      p.pausedUntil = e.resetsAt;
+      save();
+      const when = e.resetsAt ? new Date(e.resetsAt).toLocaleString() : "when the limit resets";
+      await d.board.comment(card.id, `⏸ Paused: ${e.message} The factory resumes this card from where it stopped ${e.resetsAt ? `at ${when}` : when}. Nothing to do.`);
+      log(`  ⏸ paused by the usage limit (resets ${when})`);
+      return "paused";
+    }
     const message = (e as Error).message;
+    store.clear(card.id);
     await d.board.comment(card.id, `⛔ Blocked: ${message}\n\nThe work so far is on \`${branch}\`. Edit the card and move it back to To Do to retry.`);
     await d.board.move(card.id, d.lists.blocked);
     log(`  ✗ blocked: ${message.split("\n")[0]}`);
     return "blocked";
   }
+}
+
+/** What the factory already did for a card in Review: its pull request and its security review. */
+export type ReviewState = { pr?: string; security?: "pass" | "skipped" | "blocked" | "failed" };
+
+/**
+ * Cards in Review that are missing what every pull request must have: the
+ * security review, then the pull request itself. This covers cards that
+ * reached Review before these steps existed, and pushes that failed.
+ * Returns "paused" when the usage limit stops the security review.
+ */
+export async function finishReviewCards(cards: Card[], d: Deps, state: Map<string, ReviewState>): Promise<"ok" | "paused"> {
+  const log = d.log ?? (() => {});
+  for (const card of cards) {
+    const st = state.get(card.id) ?? {};
+    const needsSecurity = !!d.security && !st.security;
+    const needsPr = !!d.prs && st.pr === undefined;
+    if (!needsSecurity && !needsPr) continue;
+    const branch = branchFor(card);
+    if (!(await d.git.exists(branch))) continue;
+    const dir = await d.git.worktree(branch);
+
+    let securityComment = "";
+    if (needsSecurity) {
+      log(`  🛡️ security review for “${card.name}”`);
+      const r = await d.security!({ dir, base: d.base ?? "main" });
+      if (r.status === "limited") {
+        await d.board.comment(card.id, "⏸ The security review was stopped by the usage limit. The factory runs it again when the limit resets.");
+        return "paused";
+      }
+      st.security = r.status;
+      securityComment = r.comment.trim();
+      state.set(card.id, st);
+      if (st.pr) await d.prs?.comment({ dir, branch, body: securityComment }).catch(() => {});
+      if (r.status === "blocked" || r.status === "failed") {
+        await d.board.comment(card.id, `⛔ Blocked by the mandatory security review:\n\n${securityComment.slice(0, 3000)}\n\nFix it (move the card back to To Do) before this can be merged.`);
+        await d.board.move(card.id, d.lists.blocked);
+        log(`  ✗ security blocked “${card.name}”`);
+        continue;
+      }
+      await d.board.comment(card.id, securityComment.slice(0, 3000));
+    }
+
+    if (needsPr) {
+      try {
+        const stat = await d.git.diffStat(dir);
+        const pr = await d.prs!.open({ dir, branch, title: card.name, body: `✅ Approved by the factory · branch \`${branch}\`\n\n${securityComment}\n\nThe full report (what changed, checks, review, preview) is on the Notion card: ${card.url}\n\n**Files**\n\`\`\`\n${stat}\n\`\`\`\n\n_Opened by the AmberOS software factory._` });
+        st.pr = pr.url;
+        await d.board.comment(card.id, `🔀 Pull request ${pr.created ? "opened" : "found"}: ${pr.url}`);
+        log(`  🔀 ${card.name}: ${pr.url}`);
+      } catch (e) {
+        st.pr = ""; // don't retry every tick; the comment says how to fix it
+        await d.board.comment(card.id, `⚠️ Couldn't open the pull request: ${(e as Error).message.slice(0, 500)}`);
+      }
+      state.set(card.id, st);
+    }
+  }
+  return "ok";
 }

@@ -101,3 +101,19 @@ Short architecture decision records. Each one states the decision, why, what it 
 **Decision.** After the checks pass and the reviewer agent approves, the factory pushes the card's branch and opens (or updates) a pull request with the card's report, the preview link and a link to the card. It goes through the `gh` CLI with the developer's own login. Blocked cards never get a pull request; a failed push doesn't block the card.
 
 **Consequences.** Every change the agents make arrives as a normal pull request a person merges, with its evidence attached. No token lives in the factory's config.
+
+## ADR-013: A mandatory security review on every pull request
+
+**Context.** Agents write most of the code. A second agent reviews correctness, but nothing looked for security defects the change introduces.
+
+**Decision.** Before any pull request, the factory runs Cloudflare's security-audit skill in diff review mode: one read-only agent, one pass, the skill's own gate (`--fail-on high`). A blocking finding gets one fix round; if it still blocks, or the review didn't complete, the card is Blocked and no pull request exists. The skill is pinned to one commit and lives outside the worktrees.
+
+**Consequences.** One more agent session per card, cheap next to the build. Security findings are part of every card's evidence. Human pull requests aren't covered by the factory; the skill ships a GitHub Actions workflow for that, which needs an API key.
+
+## ADR-014: Usage limits pause a card; they don't fail it
+
+**Context.** The factory runs on a Claude subscription, which has usage limits. A card stopped halfway used to look like a failure and start over.
+
+**Decision.** Each finished stage is recorded. A usage limit pauses the card in Doing, the factory waits for the reset, and resumes from the stage that was running, continuing the same Claude Code session when the build was interrupted.
+
+**Consequences.** No work is lost or paid for twice, and nothing needs a person to restart it.

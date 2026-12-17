@@ -10,6 +10,8 @@ export interface Git {
   diffStat(dir: string): Promise<string>;
   commitAll(dir: string, message: string): Promise<string>;
   remove(branch: string): Promise<void>;
+  /** Whether the branch exists in the repo. */
+  exists(branch: string): Promise<boolean>;
 }
 
 async function sh(cwd: string, ...cmd: string[]) {
@@ -24,7 +26,10 @@ export function localGit(repo: string, opts: { base: string; worktrees: string }
   return {
     async worktree(branch) {
       const dir = pathFor(branch);
-      if (!existsSync(dir)) await sh(repo, "git", "worktree", "add", "-b", branch, dir, opts.base);
+      if (!existsSync(dir)) {
+        const known = Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo }).exitCode === 0;
+        await sh(repo, "git", "worktree", "add", ...(known ? [dir, branch] : ["-b", branch, dir, opts.base]));
+      }
       // Share dependencies with the main checkout instead of installing per card.
       const modules = join(dir, "node_modules");
       if (!existsSync(modules) && existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), modules, "dir");
@@ -39,19 +44,23 @@ export function localGit(repo: string, opts: { base: string; worktrees: string }
       return dir;
     },
     async changes(dir) {
-      await sh(dir, "git", "add", "-A", "--", ".", ":(exclude)node_modules");
+      await sh(dir, "git", "add", "-A");
       const lines = (await sh(dir, "git", "diff", "--cached", "--name-status", opts.base)).split("\n").filter(Boolean);
       const files = lines.map((l) => ({ status: l[0], file: l.split("\t").pop()! }));
       return { changed: files.map((f) => f.file), added: files.filter((f) => f.status === "A").map((f) => f.file) };
     },
     async diffStat(dir) {
-      await sh(dir, "git", "add", "-A", "--", ".", ":(exclude)node_modules");
+      await sh(dir, "git", "add", "-A");
       return sh(dir, "git", "diff", "--cached", "--stat", opts.base);
     },
     async commitAll(dir, message) {
-      await sh(dir, "git", "add", "-A", "--", ".", ":(exclude)node_modules");
+      await sh(dir, "git", "add", "-A");
       await sh(dir, "git", "-c", "user.name=Factory", "-c", "user.email=factory@localhost", "commit", "-m", message);
       return sh(dir, "git", "rev-parse", "--short", "HEAD");
+    },
+    async exists(branch) {
+      const p = Bun.spawn(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo, stdout: "ignore", stderr: "ignore" });
+      return (await p.exited) === 0;
     },
     async remove(branch) {
       const dir = pathFor(branch);

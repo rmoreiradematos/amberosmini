@@ -98,7 +98,9 @@ export function previewManager(opts: { stateFile: string; slots: number; runtime
       } catch (e) {
         for (const pid of pids) if (rt.alive(pid)) rt.kill(pid);
         await rt.dropDb(db).catch(() => {});
-        return { evicted, error: (e as Error).message };
+        const err = e as Error & { code?: string; errors?: Error[] };
+        const why = err.message || err.errors?.map((x) => x.message).join("; ") || err.code || String(e);
+        return { evicted, error: /ECONNREFUSED/.test(why) || err.code === "ECONNREFUSED" ? `Postgres isn't reachable (${why}). Start it with \`bun run db:up\`.` : why };
       }
     },
 

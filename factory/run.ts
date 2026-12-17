@@ -1,23 +1,27 @@
 /**
  * The software factory. Move a card (a page in a Notion database) from
  * Triage to To Do and it comes back in Review as a commit on its own branch:
- * coded by an agent, checked, reviewed by a second agent. AmberCop turns
- * repeated mistakes into rules.
+ * coded by an agent, checked, reviewed by a second agent, passed through the
+ * mandatory security review, and opened as a pull request. AmberCop turns
+ * repeated mistakes into rules. When the plan's usage limit stops an agent,
+ * the factory waits for the reset and resumes that card where it stopped.
  *
  *   bun run factory          watch the board (polls every FACTORY_POLL_SECONDS)
  *   bun run factory --once   process what is in To Do now, then exit
  *   bun run factory:rules    show what AmberCop has learned
  *   bun run factory:previews list the running previews (--stop-previews stops them all)
  */
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { claudeCode } from "./agent";
 import { Cop } from "./cop";
 import { githubCli } from "./github";
 import { localGit } from "./git";
-import { processCard, type Check, type Deps } from "./pipeline";
+import { finishReviewCards, processCard, type Check, type Deps, type Progress, type ProgressStore, type ReviewState } from "./pipeline";
 import { notionBoard } from "./notion";
 import { localRuntime, previewManager } from "./preview";
+import { cloudflareSecurity } from "./security";
 
 const Config = z.object({
   NOTION_TOKEN: z.string().min(1, "Set NOTION_TOKEN in .env (see factory/README.md)"),
@@ -37,6 +41,12 @@ const Config = z.object({
   FACTORY_OPEN_PR: z.stringbool().default(true),
   FACTORY_REMOTE: z.string().default("origin"),
   GH_BIN: z.string().default("gh"),
+  /** The security review is mandatory; turning it off is for debugging the factory only. */
+  FACTORY_SECURITY: z.stringbool().default(true),
+  FACTORY_SECURITY_MODEL: z.string().default("opus"),
+  FACTORY_SECURITY_FAIL_ON: z.enum(["critical", "high", "medium", "low", "never"]).default("high"),
+  /** How often to check again when the usage limit didn't say when it resets. */
+  FACTORY_LIMIT_RETRY_MINUTES: z.coerce.number().default(30),
   FACTORY_PREVIEW_SLOTS: z.coerce.number().int().min(1).max(9).default(3),
   DATABASE_URL: z.string().default("postgres://postgres:postgres@localhost:5432/amberosmini"),
 });
@@ -73,6 +83,37 @@ const check: Check = async (dir) => {
   return { ok: code === 0, output: `${out}\n${err}` };
 };
 
+// Small JSON files in .factory/: what each card in Review already has, and where a paused card stopped.
+function jsonFile<T>(name: string, fallback: T) {
+  const file = resolve(repo, ".factory", name);
+  return {
+    read: (): T => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as T) : fallback),
+    write: (v: T) => {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(v, null, 2));
+    },
+  };
+}
+const reviewFile = jsonFile<Record<string, ReviewState | string>>("review-state.json", {});
+// Older runs kept only the pull request URL per card, in prs.json.
+const legacyPrs = jsonFile<Record<string, string>>("prs.json", {}).read();
+const reviewState = new Map<string, ReviewState>(
+  Object.entries({ ...legacyPrs, ...reviewFile.read() }).map(([id, v]) => [id, typeof v === "string" ? { pr: v } : v]),
+);
+const saveReviewState = () => reviewFile.write(Object.fromEntries(reviewState));
+
+const progressFile = jsonFile<Record<string, Progress>>("progress.json", {});
+const progress: ProgressStore = {
+  get: (id) => progressFile.read()[id],
+  set: (id, p) => progressFile.write({ ...progressFile.read(), [id]: p }),
+  clear: (id) => {
+    const all = progressFile.read();
+    delete all[id];
+    progressFile.write(all);
+  },
+};
+const pausedFile = jsonFile<{ cardId?: string; resetsAt?: number }>("paused.json", {});
+
 const deps: Deps = {
   board: notionBoard({ token: cfg.NOTION_TOKEN, database: cfg.NOTION_DATABASE, statusProperty: cfg.NOTION_STATUS_PROPERTY }),
   agent: claudeCode(cfg.CLAUDE_BIN),
@@ -83,23 +124,59 @@ const deps: Deps = {
   models: { coder: cfg.FACTORY_CODER_MODEL, reviewer: cfg.FACTORY_REVIEWER_MODEL },
   maxFixRounds: cfg.FACTORY_MAX_FIX_ROUNDS,
   preview: cfg.FACTORY_PREVIEWS ? previews : undefined,
+  prOpened: (cardId, url, security) => (reviewState.set(cardId, { pr: url, security }), saveReviewState()),
+  security: cfg.FACTORY_SECURITY ? cloudflareSecurity({ home: resolve(repo, ".factory"), agent: claudeCode(cfg.CLAUDE_BIN), model: cfg.FACTORY_SECURITY_MODEL, failOn: cfg.FACTORY_SECURITY_FAIL_ON }) : undefined,
+  progress,
+  base: cfg.FACTORY_BASE_BRANCH,
   prs: cfg.FACTORY_OPEN_PR ? githubCli({ base: cfg.FACTORY_BASE_BRANCH, remote: cfg.FACTORY_REMOTE, gh: cfg.GH_BIN }) : undefined,
   log: (m) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`),
 };
 
+/** Waits for the usage limit to reset: until the time Claude gave, or FACTORY_LIMIT_RETRY_MINUTES. */
+async function waitForReset(resetsAt?: number) {
+  const until = resetsAt ? resetsAt + 60_000 : Date.now() + cfg.FACTORY_LIMIT_RETRY_MINUTES * 60_000;
+  console.log(`[${new Date().toLocaleTimeString()}] ⏸ usage limit: waiting until ${new Date(until).toLocaleTimeString()}, then resuming where the factory stopped.`);
+  while (Date.now() < until) await Bun.sleep(Math.min(60_000, until - Date.now()));
+}
+
 /** One card at a time, top of the list first: the factory is a queue, not a swarm. */
-async function tick() {
-  // Previews live only while their card is in Review.
-  if (deps.preview && deps.preview.list().length) {
-    const inReview = new Set((await deps.board.cards(deps.lists.review)).map((c) => c.id));
-    await deps.preview.reconcile(inReview);
+async function tick(): Promise<number> {
+  // A card the usage limit paused comes first, from the stage where it stopped.
+  const paused = pausedFile.read();
+  if (paused.cardId) {
+    if (paused.resetsAt === undefined || paused.resetsAt > Date.now()) await waitForReset(paused.resetsAt);
+    const card = (await deps.board.cards(deps.lists.doing)).find((c) => c.id === paused.cardId);
+    pausedFile.write({});
+    if (card && (await processCard(card, deps)) === "paused") {
+      pausedFile.write({ cardId: card.id, resetsAt: progress.get(card.id)?.pausedUntil });
+      return 0;
+    }
   }
+
+  const review = await deps.board.cards(deps.lists.review);
+  // Previews live only while their card is in Review.
+  if (deps.preview && deps.preview.list().length) await deps.preview.reconcile(new Set(review.map((c) => c.id)));
+  // Every card in Review must have passed the security review and have a pull request.
+  const finished = await finishReviewCards(review, deps, reviewState);
+  saveReviewState();
+  if (finished === "paused") {
+    await waitForReset(undefined);
+    return 0;
+  }
+
   const cards = await deps.board.cards(deps.lists.todo);
-  for (const card of cards) await processCard(card, deps);
+  for (const card of cards) {
+    if ((await processCard(card, deps)) === "paused") {
+      pausedFile.write({ cardId: card.id, resetsAt: progress.get(card.id)?.pausedUntil });
+      return 0; // nothing else runs until the limit resets
+    }
+  }
   return cards.length;
 }
 
-console.log(`🏭 Factory watching "${deps.lists.todo}" on Notion. Coder: ${cfg.FACTORY_CODER_MODEL} · reviewer: ${cfg.FACTORY_REVIEWER_MODEL} · previews: ${cfg.FACTORY_PREVIEWS ? `${cfg.FACTORY_PREVIEW_SLOTS} slots` : "off"} · pull requests: ${cfg.FACTORY_OPEN_PR ? cfg.FACTORY_REMOTE : "off"}.`);
+console.log(
+  `🏭 Factory watching "${deps.lists.todo}" on Notion. Coder: ${cfg.FACTORY_CODER_MODEL} · reviewer: ${cfg.FACTORY_REVIEWER_MODEL} · security: ${cfg.FACTORY_SECURITY ? `Cloudflare security-audit (${cfg.FACTORY_SECURITY_MODEL}, blocks on ${cfg.FACTORY_SECURITY_FAIL_ON})` : "OFF"} · previews: ${cfg.FACTORY_PREVIEWS ? `${cfg.FACTORY_PREVIEW_SLOTS} slots` : "off"} · pull requests: ${cfg.FACTORY_OPEN_PR ? cfg.FACTORY_REMOTE : "off"}.`,
+);
 if (process.argv.includes("--once")) {
   console.log(`Processed ${await tick()} card(s).`);
 } else {
