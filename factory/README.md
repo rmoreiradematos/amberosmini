@@ -45,7 +45,9 @@ Every change goes through [Cloudflare's security-audit skill](https://github.com
 
 ## Cards start from what is on GitHub
 
-Before a card starts (or starts over), the factory fetches `origin/main` and builds the card on it, so a card always sees the pull requests merged before it, even if the local checkout wasn't pulled. A card branch with no commits of its own (leftovers of an interrupted or blocked run on an older main) is recreated from the latest `origin/main`; a branch with commits is kept. A card resumed after a usage-limit pause keeps its worktree exactly as it was. Diffs and the security review compare a card with the point where it forked, so later merges never show up as the card's changes.
+Before a card starts (or starts over), the factory fetches `origin/main` and builds the card on it, so a card always sees the pull requests merged before it, even if the local checkout wasn't pulled. A card branch with no commits of its own (leftovers of an interrupted or blocked run on an older main) is recreated from the latest `origin/main`. A branch that already has commits but is behind `origin/main` is rebased onto it automatically; if that rebase conflicts, the card goes to Blocked with the conflicted files named so a retry can fix them. A card resumed after a usage-limit pause keeps its worktree exactly as it was. Diffs and the security review compare a card with the point where it forked, so later merges never show up as the card's changes.
+
+When **To Do** is empty, the factory promotes one card from **Triage** per tick: the first whose title matches the next section in `docs/BACKLOG.md` (in file order), then processes it like any other card.
 
 ## When the usage limit runs out
 
@@ -59,9 +61,19 @@ When a card passes the checks, the reviewer and the security review, the factory
 - If the push or `gh` fails, the card still goes to Review and the report says why.
 - `FACTORY_OPEN_PR=false` turns it off; `FACTORY_REMOTE` (default `origin`) and `GH_BIN` change the remote and the CLI.
 
+## Migrations are generated at merge time
+
+Two cards built in parallel would both generate `0001_*.sql` and fight over `drizzle/meta/_journal.json`, so **card branches never carry files under `drizzle/`**. The coder prompt says so; the coder may still run `bunx drizzle-kit generate` so its tests see a schema change, but the factory reverts everything under `drizzle/` before it commits and says so on the card. The factory's own checks generate the pending migration for the run and remove it afterwards.
+
+```bash
+bun run factory:merge card/<id>-<title>
+```
+
+drops any migration the branch carries, rebases it on `main`, runs `drizzle-kit generate` (numbered after `main`'s, named after the branch), runs `bun run check` with it in place, commits the migration on the branch and merges it into `main` (`--no-ff`). Any failure stops before `main` moves. Run it from the main checkout, on `main` with no uncommitted changes, then push `main`.
+
 ## Preview environments
 
-When a card reaches Review, the factory starts the whole app from the card's branch so you can click through it before merging: its own ports, its own Postgres database (seeded with the catalog) and its own Inngest dev server. The link goes in the card's report and comment.
+When a card reaches Review, the factory starts the whole app from the card's branch so you can click through it before merging: its own ports, its own Postgres database (migrated and seeded like `main`, then the card's pending schema change applied on top, so the migration meets existing data) and its own Inngest dev server. A schema change that fails on that data means no preview, and the card says why. The link goes in the card's report and comment.
 
 | Slot | Web | API | Inngest |
 |---|---|---|---|

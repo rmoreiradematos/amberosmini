@@ -120,16 +120,24 @@ Short architecture decision records. Each one states the decision, why, what it 
 
 ## ADR-015: A schema change without its migration fails the check
 
-**Context.** Tests run on PGlite and migrate from scratch, so a change to a `server/modules/*/schema.ts` without its migration passes every test and then breaks the real Postgres, which only gets the committed migrations.
+**Context.** Tests run on PGlite and migrate from scratch, so a change to a `server/modules/*/schema.ts` without its migration passes every test and then breaks the real Postgres, which only gets the committed migrations. Card branches intentionally carry no files under `drizzle/` (see ADR-017), so a card that only changes the schema will look like it is "missing" a migration until merge.
 
-**Decision.** `bun run check` runs `bun run db:drift` (`scripts/db-drift.ts`). It copies `drizzle/` into a temporary folder and runs `drizzle-kit generate` there with the repo's own config. If a migration comes out, the check fails and names the schema files that drifted, mapping each statement to the module whose `pgSchema(...)` it acts on, with the SQL that was missing. If drizzle-kit fails or would ask a question (a rename), the check fails too. The committed `drizzle/` folder is never touched; the fix is `bun run db:generate` and committing the migration with the schema change.
+**Decision.** `bun run check` runs `bun run db:drift` (`scripts/db-drift.ts`). It copies `drizzle/` into a temporary folder and runs `drizzle-kit generate` there with the repo's own config. If a migration comes out, the check fails and names the schema files that drifted, mapping each statement to the module whose `pgSchema(...)` it acts on, with the SQL that was missing. If drizzle-kit fails or would ask a question (a rename), the check fails too. The committed `drizzle/` folder on `main` is never touched. On a card branch the durable fix is the schema change only: the factory and `withPendingMigration` generate migrations temporarily for tests and checks, but revert them before a commit. The migration is committed when the card is merged (`bun run factory:merge`, ADR-017). On `main`, the fix for drift is still `bun run db:generate` and committing the migration with the schema change.
 
 **Consequences.** Drift is caught on the card that caused it, without a database. Each check costs one drizzle-kit run (about a second). It trusts drizzle-kit's snapshots in `drizzle/meta`: a hand-edited migration that doesn't match its snapshot isn't caught here.
+
+## ADR-017: Migrations are generated at merge time, not on card branches
+
+**Context.** Two cards built in parallel would both run `drizzle-kit generate` and claim `0001_*.sql`, fighting over `drizzle/meta/_journal.json`. Reviewers also blocked cards for "missing migration" when the schema changed but `drizzle/` was empty on purpose.
+
+**Decision.** Card branches carry only schema changes. Before every factory commit (including `WIP (blocked)`), anything under `drizzle/` the coder left is reverted. `bun run factory:merge <branch>` rebases the card on `main`, drops any stale migration files the branch might still carry, runs `drizzle-kit generate` numbered after whatever `main` already has, runs `bun run check` with that migration in the worktree, then commits the migration and merges into `main` with `--no-ff`. A failure at any step leaves `main` unchanged.
+
+**Consequences.** Parallel cards never collide on migration numbers. Humans merge through one command that owns numbering and drift. Card diffs show schema only; the SQL lands on `main` at merge.
 
 ## ADR-016: Cards start from the remote's main, and stale branches start over
 
 **Context.** Cards were built from the local `main`. After pull requests were merged on GitHub, new cards didn't see them until someone pulled, and branches left by interrupted runs kept an old base.
 
-**Decision.** The factory fetches `origin/main` before each card and starts the card from it. A card branch with no commits of its own is recreated from that base; one with commits is kept; a card resumed after a usage-limit pause is left as it was. Diffs compare with the fork point.
+**Decision.** The factory fetches `origin/main` before each card and starts the card from it. A card branch with no commits of its own is recreated from that base. A branch with commits that is behind the base is rebased onto it when the card starts (or starts over); a rebase conflict blocks the card. A card resumed after a usage-limit pause keeps its worktree as it was (`fresh: false`). Diffs compare with the fork point.
 
-**Consequences.** Nobody has to pull or clean worktrees by hand for the factory. Uncommitted leftovers of a failed run are discarded when its card starts over, which is the point: they were built on an old base.
+**Consequences.** Nobody has to pull, rebase card branches, or clean worktrees by hand for the factory. Uncommitted leftovers of a failed run are discarded when its card starts over, which is the point: they were built on an old base. Rebases that conflict surface as Blocked so the coder can fix on retry.

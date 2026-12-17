@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { copyDir, schemaDrift, schemaFiles, statementSchemas } from "../scripts/schema-drift";
@@ -14,8 +14,10 @@ function tempCopy(): string {
   copyDir(join(root, "drizzle"), join(dir, "drizzle"));
   copyFileSync(join(root, "server/db/schema.ts"), join(dir, "server/db/schema.ts"));
   for (const m of readdirSync(join(root, "server/modules"))) {
+    const schema = join(root, "server/modules", m, "schema.ts");
+    if (!existsSync(schema)) continue; // modules that don't own tables yet (e.g. quotes before its schema card)
     mkdirSync(join(dir, "server/modules", m), { recursive: true });
-    copyFileSync(join(root, "server/modules", m, "schema.ts"), join(dir, "server/modules", m, "schema.ts"));
+    copyFileSync(schema, join(dir, "server/modules", m, "schema.ts"));
   }
   symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
   return dir;

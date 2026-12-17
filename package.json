@@ -18,6 +18,7 @@
     "factory:rules": "bun factory/run.ts --rules",
     "docs:sync": "bun factory/docs-sync.ts",
     "factory:previews": "bun factory/run.ts --previews",
+    "factory:merge": "bun factory/merge.ts",
     "factory:backlog": "bun factory/backlog.ts"
   },
   "dependencies": {
