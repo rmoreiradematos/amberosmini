@@ -8,12 +8,15 @@ import { queryClient, useApi } from "./lib";
 import { AskPage } from "./pages/ask";
 import { Placeholder } from "./pages/placeholder";
 import { ProductsPage } from "./pages/products";
+import { QuotationPage } from "./pages/quotation";
+import { QuotationsPage } from "./pages/quotations";
 import { SuppliersPage } from "./pages/suppliers";
 import "./styles.css";
 import { ConfirmProvider, cx } from "./ui";
 
 const NAV: { to: string; label: string; icon: LucideIcon }[] = [
-  { to: "/", label: "New quotation", icon: FilePlus2 },
+  { to: "/", label: "Quotations", icon: FilePlus2 },
+
   { to: "/negotiations", label: "Negotiations", icon: Handshake },
   { to: "/purchase-orders", label: "Purchase orders", icon: FileText },
   { to: "/products", label: "Products", icon: Box },
@@ -95,7 +98,7 @@ function Shell() {
           </button>
           <nav className={cx("flex flex-col gap-1", !wide && "items-center gap-2")}>
             {NAV.map(({ to, label, icon: Icon }) => {
-              const active = to === "/" ? path === "/" : path.startsWith(to);
+              const active = to === "/" ? path === "/" || path.startsWith("/quotations") : path.startsWith(to);
               return (
                 <Link
                   key={to}
@@ -138,7 +141,8 @@ const page = <P extends string>(path: P, component: () => React.ReactElement | n
 const text = (s: Record<string, unknown>, key: string) => (typeof s[key] === "string" ? (s[key] as string) : undefined);
 
 const routeTree = root.addChildren([
-  page("/", () => <Placeholder title="New quotation" stage="Upload a supplier quotation to start. Arrives with the parser (stage 2)." />),
+  page("/", QuotationsPage),
+  createRoute({ getParentRoute: () => root, path: "/quotations/$id", component: QuotationPage }),
   page("/negotiations", () => <Placeholder title="Negotiations" stage="Arrives with the negotiation workflow (stage 4)." />),
   page("/purchase-orders", () => <Placeholder title="Purchase orders" stage="Arrives with PO conversion (stage 6)." />),
   createRoute({ getParentRoute: () => root, path: "/products", validateSearch: (s: Record<string, unknown>) => ({ q: text(s, "q") }), component: ProductsPage }),

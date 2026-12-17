@@ -1,4 +1,4 @@
-import { integer, jsonb, pgSchema, real, text, timestamp } from "drizzle-orm/pg-core";
+import { boolean, integer, jsonb, pgSchema, real, text, timestamp } from "drizzle-orm/pg-core";
 import type { MatchStatus } from "../catalog/match";
 import type { ColumnField } from "./dictionary";
 import type { IssueKind, Terms, Tier } from "./parse";
@@ -13,6 +13,8 @@ export const quotations = quotesSchema.table("quotations", {
   supplier: text("supplier"),
   currency: text("currency").notNull(),
   terms: jsonb("terms").$type<Terms>().notNull().default({}),
+  /** Free-text note the brand gives the negotiation ("speed matters more than price"). */
+  guidanceNote: text("guidance_note").notNull().default(""),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -27,6 +29,8 @@ export const quotationLines = quotesSchema.table("quotation_lines", {
   matchedSku: text("matched_sku"),
   matchReason: text("match_reason").notNull(),
   matchCandidates: jsonb("match_candidates").$type<string[]>().notNull().default([]),
+  /** Unmatched lines the user dropped before negotiating. */
+  excluded: boolean("excluded").notNull().default(false),
 });
 
 /** Volume price breaks for one line. */

@@ -5,4 +5,18 @@
 export { readWorkbook, type Cell, type Sheet } from "./workbook";
 export { parseQuotation, type Issue, type IssueKind, type ParsedQuote, type QuoteLine, type Terms, type Tier } from "./parse";
 export type { ColumnField } from "./dictionary";
-export { assertXlsx, createFromXlsx, get, list, parsedShape, type Quotation, type QuotationSummary } from "./store";
+export {
+  assertXlsx,
+  createFromXlsx,
+  excludeLine,
+  get,
+  list,
+  parsedShape,
+  readyToNegotiate,
+  resolveLine,
+  startNegotiation,
+  updateGuidance,
+  type Quotation,
+  type QuotationLine,
+  type QuotationSummary,
+} from "./store";

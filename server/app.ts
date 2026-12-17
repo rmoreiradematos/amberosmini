@@ -53,6 +53,42 @@ export function createApp() {
       if (!q) return c.json({ error: "quotation not found" }, 404);
       return c.json(q);
     })
+    .patch("/quotations/:id", zValidator("json", z.object({ guidanceNote: z.string().max(4000) })), async (c) => {
+      try {
+        return c.json(await quotes.updateGuidance(c.req.param("id"), c.req.valid("json").guidanceNote));
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 404) return c.json({ error: "quotation not found" }, 404);
+        throw err;
+      }
+    })
+    .post("/quotations/:id/lines/:lineId/resolve", zValidator("json", z.object({ sku: z.string().min(1) })), async (c) => {
+      try {
+        return c.json(await quotes.resolveLine(c.req.param("id"), c.req.param("lineId"), c.req.valid("json").sku));
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+        throw err;
+      }
+    })
+    .post("/quotations/:id/lines/:lineId/exclude", async (c) => {
+      try {
+        return c.json(await quotes.excludeLine(c.req.param("id"), c.req.param("lineId")));
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+        throw err;
+      }
+    })
+    .post("/quotations/:id/start-negotiation", async (c) => {
+      try {
+        return c.json(await quotes.startNegotiation(c.req.param("id")), 202);
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+        throw err;
+      }
+    })
 
     // ⌘K
     .get("/navigate", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {

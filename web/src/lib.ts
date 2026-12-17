@@ -12,8 +12,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   get: <T = any>(path: string) => request<T>(path),
   post: <T = any>(path: string, body?: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) }),
+  patch: <T = any>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body ?? {}) }),
+  /** Multipart upload: do not set Content-Type so the browser adds the boundary. */
+  upload: async <T = any>(path: string, form: FormData): Promise<T> => {
+    const res = await fetch(`/api${path}`, { method: "POST", body: form });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((json as { error?: string }).error ?? res.statusText);
+    return json as T;
+  },
 };
-
 export function useApi<T = any>(path: string | null, opts?: { refetchInterval?: number }) {
   return useQuery<T>({ queryKey: [path], queryFn: () => api.get<T>(path!), enabled: !!path, refetchInterval: opts?.refetchInterval });
 }
