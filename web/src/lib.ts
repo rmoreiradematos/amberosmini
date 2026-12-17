@@ -1,12 +1,38 @@
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { clientLog } from "./log";
 
 export const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 2_000, refetchOnWindowFocus: false } } });
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api${path}`, { ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
+async function traced<T>(method: string, path: string, run: () => Promise<Response>): Promise<T> {
+  const started = performance.now();
+  const bare = path.split("?")[0] || path;
+  let res: Response;
+  try {
+    res = await run();
+  } catch (err) {
+    clientLog("error", "api unreachable", { method, path: bare, durationMs: Math.round(performance.now() - started) });
+    throw err;
+  }
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((json as { error?: string }).error ?? res.statusText);
+  const requestId = res.headers.get("x-request-id");
+  const fields = {
+    method,
+    path: bare,
+    status: res.status,
+    durationMs: Math.round(performance.now() - started),
+    ...(requestId ? { requestId } : {}),
+  };
+  if (!res.ok) {
+    clientLog("error", "api failed", fields);
+    throw new Error((json as { error?: string }).error ?? res.statusText);
+  }
+  if (bare !== "/logs") clientLog(method === "GET" ? "debug" : "info", "api", fields);
   return json as T;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = init?.method ?? "GET";
+  return traced(method, path, () => fetch(`/api${path}`, { ...init, headers: { "Content-Type": "application/json", ...init?.headers } }));
 }
 
 export const api = {
@@ -15,12 +41,7 @@ export const api = {
     request<T>(path, { ...init, method: "POST", body: JSON.stringify(body ?? {}) }),
   patch: <T = any>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body ?? {}) }),
   /** Multipart upload: do not set Content-Type so the browser adds the boundary. */
-  upload: async <T = any>(path: string, form: FormData): Promise<T> => {
-    const res = await fetch(`/api${path}`, { method: "POST", body: form });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error((json as { error?: string }).error ?? res.statusText);
-    return json as T;
-  },
+  upload: async <T = any>(path: string, form: FormData): Promise<T> => traced("POST", path, () => fetch(`/api${path}`, { method: "POST", body: form })),
 };
 export function useApi<T = any>(path: string | null, opts?: { refetchInterval?: number }) {
   return useQuery<T>({ queryKey: [path], queryFn: () => api.get<T>(path!), enabled: !!path, refetchInterval: opts?.refetchInterval });

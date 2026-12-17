@@ -220,3 +220,15 @@ Previews (ADR-011) migrate and seed from `main`, then apply the card's pending s
 **Cost.** One destructive migration at merge (lint override required). JS `number` still cannot represent every `numeric` value; scale is small enough for this domain.
 
 **Revisit when.** Multi-currency with more than 4 decimal places, or totals that must stay exact beyond IEEE `number` (then switch to integer cents in the column or `mode: "string"`).
+
+## ADR-027 Stdout JSON logs, not a hosted APM
+
+**Decision.** Operational events go through `server/platform/log.ts`: one JSON object per line on stdout, with `time`, `level`, `msg` and a few fields. HTTP requests log method, path (no query string), status, duration and a `requestId` also sent as `x-request-id`. Inngest functions log their id, the event name and whether they finished, at the function boundary only. Model calls log the model spec, duration and success. `LOG_LEVEL` is `debug`, `info`, `warn` or `error` (default `info`). The browser has no logger of its own. Page opens, API calls and failures are posted to `/api/logs` and written by the same function, with `source: "web"`. `LOG_LEVEL` filters them. The Activity panel is only a view of those events.
+
+**Why.** A demo and a factory preview need one stream a person can grep, and a panel they can read without a terminal. A vendor APM would be another account, another process and another place secrets can leak. Stdout is already what `bun dev` and the preview slots capture.
+
+**What we never log.** Prompts, completions, API keys, uploaded file bytes, and the return value of a `step.run`. A timestamp or a log line inside a step result would bust Inngest memoisation, so the log call stays outside the step. Browser field names that look like a prompt, a body or a secret are dropped before the line is written.
+
+**Cost.** No dashboards, no retention beyond the terminal, the preview log file, and the panel's last 80 lines. The boot line in `server/index.ts` is still plain text.
+
+**Revisit when.** More than one machine runs the API and someone has to search across them. Then ship the same JSON to a collector; do not add a second logging style in the modules.

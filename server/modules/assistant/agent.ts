@@ -68,7 +68,7 @@ export const TOOLS: Record<string, { description: string; run: (a: Args) => Prom
       const best = [...rows].sort((x, y) => y.quality - x.quality)[0];
       return {
         lines: [`${plural(rows.length, "supplier")}. Highest quality: **${best?.name}** (${best?.quality}); fastest: **${fastest?.name}** (${fastest?.leadTimeDays} days).`],
-        table: { title: "Suppliers", columns: ["Supplier", "Role", "Quality", "Price", "Lead time", "Payment terms"], rows: rows.map((s) => [s.name, s.role, s.quality.toFixed(1), s.priceTier, `${s.leadTimeDays} days`, s.paymentTerms]), links: rows.map(() => "/suppliers") },
+        table: { title: "Partners", columns: ["Partner", "Role", "Quality", "Price", "Lead time", "Payment terms"], rows: rows.map((s) => [s.name, s.role, s.quality.toFixed(1), s.priceTier, `${s.leadTimeDays} days`, s.paymentTerms]), links: rows.map(() => "/suppliers") },
         steps: [{ label: `Read ${plural(rows.length, "supplier")}`, detail: "suppliers.list()" }],
       };
     },

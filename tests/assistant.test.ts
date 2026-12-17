@@ -95,7 +95,7 @@ describe("Chief of Staff", () => {
     const csv = await agent.send(first.thread.id, "export that as csv");
     expect(csv.answer.files).toHaveLength(1);
     const file = await agent.getFile(csv.answer.files[0]!.id);
-    expect(file?.content.split("\n")[0]).toBe("Supplier,Role,Quality,Price,Lead time,Payment terms");
+    expect(file?.content.split("\n")[0]).toBe("Partner,Role,Quality,Price,Lead time,Payment terms");
 
     const pdf = await createApp().request(`/api/assistant/files/${csv.answer.files[0]!.id}/pdf`);
     expect(pdf.headers.get("content-type")).toBe("application/pdf");
@@ -115,6 +115,17 @@ describe("Chief of Staff", () => {
 });
 
 describe("⌘K records", () => {
+  test("Amber module names resolve", async () => {
+    const quotes = await navigate.search("quotes");
+    expect(quotes.results[0]).toMatchObject({ url: "/", module: "Quotes" });
+    const orders = await navigate.search("orders");
+    expect(orders.results[0]).toMatchObject({ url: "/purchase-orders", module: "Orders" });
+    const partners = await navigate.search("partners");
+    expect(partners.results[0]).toMatchObject({ url: "/suppliers", module: "Partners" });
+    expect(navigate.isAllowedDestination("/inbox")).toBe(false);
+    expect(navigate.isAllowedDestination("/settings")).toBe(false);
+  });
+
   test("a supplier by number", async () => {
     const r = await navigate.search("supplier 2");
     expect(r.results[0]).toMatchObject({ title: "Supplier 2", url: "/suppliers" });
@@ -128,7 +139,7 @@ describe("⌘K records", () => {
     expect(q.supplier).toBeTruthy();
 
     const byId = await navigate.search(`quotation ${q.id}`);
-    expect(byId.results[0]).toMatchObject({ url: `/quotations/${q.id}`, module: "Quotations" });
+    expect(byId.results[0]).toMatchObject({ url: `/quotations/${q.id}`, module: "Quotes" });
     expect(navigate.isAllowedDestination(`/quotations/${q.id}`)).toBe(true);
 
     const bySupplier = await navigate.search(`quotation ${q.supplier}`);
@@ -170,7 +181,7 @@ describe("⌘K records", () => {
     });
 
     const byNumber = await navigate.search(`PO ${po.id}`);
-    expect(byNumber.results[0]).toMatchObject({ url: `/purchase-orders/${po.id}`, module: "Purchase orders" });
+    expect(byNumber.results[0]).toMatchObject({ url: `/purchase-orders/${po.id}`, module: "Orders" });
     expect(navigate.isAllowedDestination(`/purchase-orders/${po.id}`)).toBe(true);
 
     const bySupplier = await navigate.search("PO supplier 2");

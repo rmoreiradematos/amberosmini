@@ -18,7 +18,7 @@ const FIXTURE = path.resolve("fixtures/quotations/quotation_3.xlsx");
 
 test("upload → resolve → negotiate → curveball → convert to PO → PO list", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: /quotations/i })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: /^quotes$/i })).toBeVisible({ timeout: 30_000 });
 
   // Upload
   await page.locator('input[type="file"]').setInputFiles(FIXTURE);
@@ -59,6 +59,6 @@ test("upload → resolve → negotiate → curveball → convert to PO → PO li
   // Lands on a PO detail (or the list); then open the PO list
   await expect(page).toHaveURL(/\/purchase-orders/, { timeout: 60_000 });
   await page.goto("/purchase-orders");
-  await expect(page.getByRole("heading", { name: /purchase orders/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^orders$/i })).toBeVisible();
   await expect(page.locator("table tbody tr").first()).toBeVisible({ timeout: 15_000 });
 });

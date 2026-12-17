@@ -30,16 +30,16 @@ const SUPPLIER_LABEL: Record<string, string> = {
 export function PurchaseOrdersPage() {
   const { data = [], isLoading } = useApi<PurchaseOrderSummary[]>("/purchase-orders", { refetchInterval: 3_000 });
   return (
-    <Page title="Purchase orders">
+    <Page title="Orders">
       <p className="mb-4 max-w-[720px] text-[13px] text-muted">
-        Converted from a negotiation recommendation — one PO per awarded supplier, with agreed lines and terms snapshotted.
+        Amber calls purchase orders Orders. Each one is converted from a negotiation — one order per awarded supplier, with the agreed lines and terms snapshotted.
       </p>
       {isLoading && data.length === 0 ? (
         <p className="text-[13px] text-muted">Loading…</p>
       ) : data.length === 0 ? (
         <Empty>No purchase orders yet. Convert a completed negotiation to create them.</Empty>
       ) : (
-        <Table head={["PO", "Supplier", "Lines", "Total", "Terms", "Status", "Created"]}>
+        <Table head={["Order", "Partner", "Lines", "Total", "Terms", "Status", "Created"]}>
           {data.map((po) => (
             <tr key={po.id}>
               <Td>

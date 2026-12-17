@@ -13,6 +13,7 @@ import {
   type ScoreCandidate,
   type SupplierId,
 } from "../modules/negotiation";
+import { traceInngest } from "../platform/log";
 import { inngest } from "./client";
 
 const SUPPLIERS: SupplierId[] = ["sup_1", "sup_2", "sup_3"];
@@ -42,7 +43,8 @@ export const runNegotiation = inngest.createFunction(
     triggers: [{ event: "negotiation/started" }],
     concurrency: { key: "event.data.negotiationId", limit: 1 },
   },
-  async ({ event, step }) => {
+  async ({ event, step }) =>
+    traceInngest("negotiation-run", event.name, async () => {
     const negotiationId = String((event.data as { negotiationId?: string }).negotiationId ?? "");
     if (!negotiationId) throw new Error("negotiation/started requires data.negotiationId");
 
@@ -217,5 +219,5 @@ export const runNegotiation = inngest.createFunction(
     });
 
     return { ok: true, negotiationId, status: "completed" as const };
-  },
+    }),
 );

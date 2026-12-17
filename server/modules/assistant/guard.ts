@@ -49,7 +49,7 @@ price prices pricing preco precos cost costs custo custos unit discount discount
 quality qualidade rating ratings nota capacity capacidade fulfil fulfill fulfilment fulfillment
 sku skus product products produto produtos catalog catalogo style styles estilo variant variants color colour cor size tamanho
 report reports relatorio relatorios csv pdf export exportar table tabela compare comparar comparison comparacao
-agent agents agente agentes brand marca chief staff`;
+agent agents agente agentes brand marca chief staff partners partner`;
 
 /** Connectors kept when rebuilding an intent phrase for CoS handoff. */
 const COMMON = new Set(

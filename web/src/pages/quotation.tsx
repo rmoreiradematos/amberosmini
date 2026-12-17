@@ -129,7 +129,7 @@ export function QuotationPage() {
     >
       <div className="mb-5 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[13px] text-muted">
         <Link to="/" className="hover:text-ink hover:underline">
-          ← Quotations
+          ← Quotes
         </Link>
         <span>{q.supplier ?? "Unknown supplier"}</span>
         <span>{q.currency}</span>

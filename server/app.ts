@@ -12,6 +12,7 @@ import * as negotiation from "./modules/negotiation";
 import * as purchasing from "./modules/purchasing";
 import * as quotes from "./modules/quotes";
 import * as suppliers from "./modules/suppliers";
+import { log, type Level, type LogFields } from "./platform/log";
 import { parseCsv, tablePdf } from "./platform/pdf";
 
 const moduleParam = (raw: string | undefined) => (raw && (assistant.navigate.MODULES as readonly string[]).includes(raw) ? (raw as assistant.navigate.Module) : undefined);
@@ -180,12 +181,69 @@ export function createApp() {
       c.header("Content-Type", "application/pdf");
       c.header("Content-Disposition", `attachment; filename="${f.name.replace(/\.csv$/, "")}.pdf"`);
       return c.body(new Uint8Array(tablePdf(f.name.replace(/\.csv$/, ""), `${rows.length} rows`, columns, rows)));
-    });
+    })
+    .post(
+      "/logs",
+      zValidator(
+        "json",
+        z.object({
+          events: z
+            .array(
+              z.object({
+                level: z.enum(["debug", "info", "warn", "error"]),
+                msg: z.string().min(1).max(160),
+                fields: z.record(z.string().max(40), z.union([z.string().max(200), z.number(), z.boolean(), z.null()])).optional(),
+              }),
+            )
+            .max(20),
+        }),
+      ),
+      async (c) => {
+        let kept = 0;
+        for (const event of c.req.valid("json").events) {
+          log(event.level as Level, event.msg, { source: "web", ...safeFields(event.fields) });
+          kept++;
+        }
+        return c.json({ ok: true, kept });
+      },
+    );
 
   return new Hono()
+    .use("*", async (c, next) => {
+      const requestId = crypto.randomUUID();
+      const started = performance.now();
+      c.header("x-request-id", requestId);
+      const path = new URL(c.req.url).pathname;
+      let status = 500;
+      try {
+        await next();
+        status = c.res.status;
+      } catch (err) {
+        log("error", "http request", { method: c.req.method, path, status, durationMs: Math.round(performance.now() - started), requestId });
+        throw err;
+      }
+      log(status >= 500 ? "error" : "info", "http request", {
+        method: c.req.method,
+        path,
+        status,
+        durationMs: Math.round(performance.now() - started),
+        requestId,
+      });
+    })
     .on(["GET", "POST", "PUT"], "/api/inngest", serve({ client: inngest, functions }))
     .route("/api", api)
     .onError((err, c) => c.json({ error: err.message }, 500));
+}
+
+const SECRET_FIELD = /prompt|content|text|body|file|bytes|key|token|secret|password|authorization|completion/i;
+
+function safeFields(fields: Record<string, string | number | boolean | null> | undefined): LogFields {
+  const out: LogFields = {};
+  for (const [key, value] of Object.entries(fields ?? {})) {
+    if (SECRET_FIELD.test(key)) continue;
+    out[key] = value;
+  }
+  return out;
 }
 
 export type AppType = ReturnType<typeof createApp>;

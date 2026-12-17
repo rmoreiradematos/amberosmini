@@ -145,7 +145,7 @@ export function NegotiationPage() {
           tone={best ? "green" : undefined}
         />
         <Stat label="Updated" value={ago(data.updatedAt)} sub={data.status === "running" || data.status === "pending" ? "Live — polling transcript" : undefined} />
-        <Stat label="Suppliers" value={String(suppliers.length || 3)} sub="Transcript tabs below" />
+        <Stat label="Partners" value={String(suppliers.length || 3)} sub="Transcript tabs below" />
       </div>
 
       {canCurveball ? (

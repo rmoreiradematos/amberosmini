@@ -15,15 +15,15 @@ import { cn as cx } from "./ui/utils";
 
 type Dest = { title: string; subtitle: string; url: string; module: string; score: number; via: "rules" | "model" };
 
-const ALL_MODULES = ["Quotations", "Negotiations", "Purchase orders", "Products", "Suppliers", "Chief of Staff"];
+const ALL_MODULES = ["Quotes", "Negotiations", "Orders", "Products", "Partners", "Chief of Staff"];
 
 /** Where each module lives, for the empty state: every module, one keystroke away. */
 const HOME: Record<string, string> = {
-  Quotations: "/",
+  Quotes: "/",
   Negotiations: "/negotiations",
-  "Purchase orders": "/purchase-orders",
+  Orders: "/purchase-orders",
   Products: "/products",
-  Suppliers: "/suppliers",
+  Partners: "/suppliers",
   "Chief of Staff": "/ask",
 };
 
