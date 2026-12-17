@@ -96,6 +96,18 @@ export function createApp() {
       }
     })
 
+    // Negotiations
+    .get("/negotiations", async (c) => c.json(await negotiation.list()))
+    .get("/negotiations/:id", async (c) => {
+      const n = await negotiation.get(c.req.param("id"));
+      if (!n) return c.json({ error: "negotiation not found" }, 404);
+      return c.json(n);
+    })
+    .post("/negotiations", zValidator("json", negotiation.CreateNegotiationBodySchema), async (c) => {
+      const body = c.req.valid("json");
+      return c.json(await negotiation.create({ baseline: body.baseline, guidanceNote: body.guidanceNote, quotationId: body.quotationId }), 202);
+    })
+
     // ⌘K
     .get("/navigate", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {
       const { q, module } = c.req.valid("query");
