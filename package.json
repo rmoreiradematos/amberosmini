@@ -19,7 +19,9 @@
     "docs:sync": "bun factory/docs-sync.ts",
     "factory:previews": "bun factory/run.ts --previews",
     "factory:merge": "bun factory/merge.ts",
-    "factory:backlog": "bun factory/backlog.ts"
+    "factory:backlog": "bun factory/backlog.ts",
+    "e2e": "bunx playwright test",
+    "e2e:install": "bunx playwright install chromium"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.121",
