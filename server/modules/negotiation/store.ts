@@ -2,6 +2,7 @@ import { asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { sendEvent } from "../../inngest/client";
 import type { BaselineLine, Offer } from "./offer";
+import type { SupplierId } from "./personas";
 import { negotiationMessages, negotiationOffers, negotiations, type NegotiationStatus, type Speaker } from "./schema";
 
 const id = () => crypto.randomUUID();
@@ -45,7 +46,27 @@ export type NegotiationDetail = NegotiationSummary & {
     createdAt: string;
   }>;
   transcriptBySupplier: Record<string, TranscriptEntry[]>;
+  /**
+   * True only while the Inngest run is in (or at) `wait-capacity-change` after
+   * round 1. Events emitted earlier do not match that wait — the UI must not
+   * invite a capacity click outside this window.
+   */
+  awaitingCapacityChange: boolean;
 };
+
+/** Matches the workflow's post-round-1 wait window (ADR-003). */
+export function computeAwaitingCapacityChange(opts: {
+  status: NegotiationStatus;
+  offers: Array<{ round: number; speaker: "brand" | "supplier" }>;
+  messages: Array<{ speaker: Speaker; body: string }>;
+}): boolean {
+  if (opts.status !== "running") return false;
+  const round1BrandDone = opts.offers.some((o) => o.round === 1 && o.speaker === "brand");
+  if (!round1BrandDone) return false;
+  if (opts.offers.some((o) => o.round >= 2)) return false;
+  if (opts.messages.some((m) => m.speaker === "system" && /curveball/i.test(m.body))) return false;
+  return true;
+}
 
 export function offerTotal(offer: Offer): number {
   return offer.lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
@@ -193,6 +214,32 @@ export async function listOfferRows(
   return rows;
 }
 
+/**
+ * Emits `negotiation/capacity-changed` so a running workflow can re-evaluate
+ * without restarting (ADR-003). The UI and HTTP route both go through this.
+ */
+export async function reportCapacityChange(opts: {
+  negotiationId: string;
+  supplierId: SupplierId;
+  fulfilmentPct: number;
+}): Promise<{ ok: true; negotiationId: string }> {
+  const row = await load(opts.negotiationId);
+  if (!row) {
+    const err = new Error("negotiation not found") as Error & { status?: number };
+    err.status = 404;
+    throw err;
+  }
+  await sendEvent({
+    name: "negotiation/capacity-changed",
+    data: {
+      negotiationId: opts.negotiationId,
+      supplierId: opts.supplierId,
+      fulfilmentPct: opts.fulfilmentPct,
+    },
+  });
+  return { ok: true, negotiationId: opts.negotiationId };
+}
+
 export async function load(negotiationId: string) {
   const [row] = await db().select().from(negotiations).where(eq(negotiations.id, negotiationId));
   return row ?? null;
@@ -313,6 +360,16 @@ export async function get(negotiationId: string): Promise<NegotiationDetail | nu
     (transcriptBySupplier[entry.supplierId] ??= []).push(entry);
   }
 
+  const offers = offerRows.map((o) => ({
+    id: o.id,
+    supplierId: o.supplierId,
+    speaker: o.speaker,
+    round: o.round,
+    offer: o.offer,
+    seq: o.seq,
+    createdAt: o.createdAt.toISOString(),
+  }));
+
   return {
     id: row.id,
     status: row.status,
@@ -323,15 +380,12 @@ export async function get(negotiationId: string): Promise<NegotiationDetail | nu
     baseline: row.baseline,
     bestOffer: computeBestOffer(offerRows),
     messages: messageEntries,
-    offers: offerRows.map((o) => ({
-      id: o.id,
-      supplierId: o.supplierId,
-      speaker: o.speaker,
-      round: o.round,
-      offer: o.offer,
-      seq: o.seq,
-      createdAt: o.createdAt.toISOString(),
-    })),
+    offers,
     transcriptBySupplier,
+    awaitingCapacityChange: computeAwaitingCapacityChange({
+      status: row.status,
+      offers,
+      messages: messageEntries,
+    }),
   };
 }

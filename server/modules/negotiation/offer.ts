@@ -52,6 +52,12 @@ export const CreateNegotiationBodySchema = z.object({
   quotationId: z.string().nullish(),
 });
 
+/** Body for POST /api/negotiations/:id/capacity — mid-run curveball. */
+export const CapacityChangeBodySchema = z.object({
+  supplierId: z.enum(["sup_1", "sup_2", "sup_3"]),
+  fulfilmentPct: z.number().finite().min(0).max(100),
+});
+
 export function parseOffer(raw: unknown): Offer {
   return OfferSchema.parse(raw);
 }
