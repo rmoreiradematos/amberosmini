@@ -1,0 +1,722 @@
+NOTE: Shell (`git status`/`git diff`) and REA process capture were REJECTED in this subagent.
+Below is a RECONSTRUCTION vs HEAD = origin/main @ 355ef48bf147ff97e2abf75d727457560fb15230
+(baseline files taken from sibling worktree card-d089b169 for negotiation modules that that card has not edited;
+app.ts / offer CapacityChange / agents explainInstructions / inngest negotiation / negotiation.tsx compared accordingly).
+Staged area assumed empty (no evidence of `git add`). Index not parsed.
+Drizzle 0002_* is local factory noise (expected).
+
+======== 1. git status ========
+On branch card/5229e561-curveball-re-evaluate-when-a-supplier-ca
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   server/app.ts
+	modified:   server/inngest/negotiation.ts
+	modified:   server/modules/negotiation/agents.ts
+	modified:   server/modules/negotiation/index.ts
+	modified:   server/modules/negotiation/offer.ts
+	modified:   server/modules/negotiation/store.ts
+	modified:   tests/negotiation-workflow.test.ts
+	modified:   web/src/pages/negotiation.tsx
+	modified:   drizzle/meta/_journal.json
+	modified:   drizzle/meta/0002_snapshot.json
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	.agent-git-dump.py
+	.agent-git-out.py
+	.agent-git-reconstructed.txt
+	.agent-head-client.ts
+	drizzle/0002_pending.sql
+
+no changes added to commit (use "git add" and/or "git commit -a")
+
+======== 2. git diff ========
+diff --git a/server/app.ts b/server/app.ts
+--- a/server/app.ts
++++ b/server/app.ts
+@@ -107,6 +107,22 @@ export function createApp() {
+     .post("/negotiations", zValidator("json", negotiation.CreateNegotiationBodySchema), async (c) => {
+       const body = c.req.valid("json");
+       return c.json(await negotiation.create({ baseline: body.baseline, guidanceNote: body.guidanceNote, quotationId: body.quotationId }), 202);
+     })
++    .post("/negotiations/:id/capacity", zValidator("json", negotiation.CapacityChangeBodySchema), async (c) => {
++      try {
++        return c.json(
++          await negotiation.reportCapacityChange({
++            negotiationId: c.req.param("id"),
++            supplierId: c.req.valid("json").supplierId,
++            fulfilmentPct: c.req.valid("json").fulfilmentPct,
++          }),
++          202,
++        );
++      } catch (err) {
++        const status = (err as { status?: number }).status;
++        if (status === 404) return c.json({ error: "negotiation not found" }, 404);
++        throw err;
++      }
++    })
+ 
+     // ⌘K
+     .get("/navigate", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {
+
+diff --git a/server/inngest/negotiation.ts b/server/inngest/negotiation.ts
+--- a/server/inngest/negotiation.ts
++++ b/server/inngest/negotiation.ts
+@@ -1,12 +1,16 @@
+ import {
+   appendMessage,
+   appendOffer,
++  explainRecommendation,
+   load,
++  get,
++  getPersona,
++  recommend,
+   runBrandTurn,
+   runSupplierTurn,
+   setStatus,
+   type Offer,
++  type ScoreCandidate,
+   type SupplierId,
+ } from "../modules/negotiation";
+ import { inngest } from "./client";
+@@ -18,11 +22,20 @@ function asSupplierId(id: string): SupplierId {
+   throw new Error(`unknown supplierId from brand turn: ${id}`);
+ }
+ 
++type CapacityChangeData = {
++  negotiationId?: string;
++  supplierId?: string;
++  fulfilmentPct?: number;
++};
++
+ /**
+  * Durable negotiation (ADR-003): one Inngest function per negotiation id;
+  * every agent turn is its own `step.run` so retries resume from the last turn.
+  * Persist steps are separate from agent steps so a crash after the DB write
+  * cannot re-run the agent and duplicate offers on retry.
++ * After round 1 the workflow waits for a capacity-change curveball; completed
++ * steps stay memoised so re-evaluation continues from the current state.
+  */
+ export const runNegotiation = inngest.createFunction(
+   {
+@@ -96,6 +109,83 @@ export const runNegotiation = inngest.createFunction(
+       });
+     });
+ 
++    // Curveball window: UI/API can emit capacity-changed; timeout continues without it.
++    const capacityEvent = await step.waitForEvent("wait-capacity-change", {
++      event: "negotiation/capacity-changed",
++      timeout: "10m",
++      if: `async.data.negotiationId == "${negotiationId}"`,
++    });
++
++    if (capacityEvent) {
++      const data = (capacityEvent.data ?? {}) as CapacityChangeData;
++      const constrainedId = asSupplierId(String(data.supplierId ?? ""));
++      const fulfilmentPct = Math.min(100, Math.max(0, Number(data.fulfilmentPct ?? 0)));
++      const persona = getPersona(constrainedId);
++
++      await step.run("record-capacity-curveball", async () => {
++        await appendMessage({
++          negotiationId,
++          speaker: "system",
++          supplierId: constrainedId,
++          body:
++            `Curveball: ${persona.name} can only fulfil ${fulfilmentPct}% of the order. ` +
++            "Re-evaluating from the current rounds without restarting.",
++        });
++      });
++
++      await step.run("reevaluate-after-capacity", async () => {
++        const detail = await get(negotiationId);
++        if (!detail) throw new Error(`negotiation ${negotiationId} not found during re-evaluation`);
++
++        const latestSupplier = new Map<string, Offer>();
++        for (const row of [...detail.offers].sort((a, b) => a.seq - b.seq)) {
++          if (row.speaker === "supplier") latestSupplier.set(row.supplierId, row.offer);
++        }
++
++        const candidates: ScoreCandidate[] = [];
++        for (const id of SUPPLIERS) {
++          const offer = latestSupplier.get(id);
++          if (!offer) continue;
++          candidates.push({
++            offer,
++            quality: getPersona(id).quality,
++            fulfilmentPct: id === constrainedId ? fulfilmentPct : 100,
++          });
++        }
++
++        const recommendation = recommend({
++          guidanceNote: loaded.guidanceNote,
++          candidates,
++        });
++        const explanation = await explainRecommendation({
++          guidanceNote: loaded.guidanceNote,
++          recommendation,
++        });
++
++        const awardSummary = recommendation.awards.map((a) => `${a.sharePct}% ${getPersona(asSupplierId(a.supplierId)).name}`).join(" + ");
++        await appendMessage({
++          negotiationId,
++          speaker: "system",
++          supplierId: constrainedId,
++          body:
++            `What changed: ${recommendation.kind} award` +
++            (awardSummary ? ` (${awardSummary})` : "") +
++            `. Fulfilment for ${persona.name} set to ${fulfilmentPct}%.`,
++        });
++        await appendMessage({
++          negotiationId,
++          speaker: "brand",
++          supplierId: constrainedId,
++          body: explanation,
++        });
++
++        return {
++          kind: recommendation.kind,
++          awards: recommendation.awards.map((a) => ({ supplierId: a.supplierId, sharePct: a.sharePct })),
++        };
++      });
++    }
++
+     const concession = await step.run(`round-2-supplier-${counterSupplierId}-agent`, async () =>
+       runSupplierTurn({
+         supplierId: counterSupplierId,
+         baseline: loaded.baseline,
+         prompt: `The brand countered:\n${JSON.stringify(brandCounter)}\nSubmit your revised offer.`,
+       }),
+     );
+
+diff --git a/server/modules/negotiation/agents.ts b/server/modules/negotiation/agents.ts
+--- a/server/modules/negotiation/agents.ts
++++ b/server/modules/negotiation/agents.ts
+@@ -239,6 +239,8 @@ export function explainInstructions(guidanceNote: string): string {
+     `Guidance from the sourcing manager: ${guidance}`,
+     "Write a short plain-English explanation that cites the concrete numbers you were given",
+     "(landed cost per unit, lead time days, quality, payment cash impact, fulfilment, weights and share percentages).",
++    "When the recommendation is a split award, explain the trade-off of splitting",
++    "(for example keeping a preferred supplier on the share they can fulfil and covering the rest elsewhere).",
+     "Do not invent numbers that are not in the score payload.",
+   ].join(" ");
+ }
+
+diff --git a/server/modules/negotiation/index.ts b/server/modules/negotiation/index.ts
+--- a/server/modules/negotiation/index.ts
++++ b/server/modules/negotiation/index.ts
+@@ -10,6 +10,7 @@ export {
+   InstalmentSchema,
+   BaselineLineInputSchema,
+   CreateNegotiationBodySchema,
++  CapacityChangeBodySchema,
+   BASELINE_MAX_LINES,
+   BASELINE_SKU_MAX_LEN,
+   BASELINE_QTY_MAX,
+@@ -70,8 +71,10 @@ export {
+   setStatus,
+   appendMessage,
+   appendOffer,
++  reportCapacityChange,
+   computeBestOffer,
++  computeAwaitingCapacityChange,
+   offerTotal,
+   type NegotiationSummary,
+   type NegotiationDetail,
+   type BestOffer,
+   type TranscriptEntry,
+ } from "./store";
+
+diff --git a/server/modules/negotiation/offer.ts b/server/modules/negotiation/offer.ts
+--- a/server/modules/negotiation/offer.ts
++++ b/server/modules/negotiation/offer.ts
+@@ -52,6 +52,12 @@ export const CreateNegotiationBodySchema = z.object({
+   quotationId: z.string().nullish(),
+ });
+ 
++/** Body for POST /api/negotiations/:id/capacity — mid-run curveball. */
++export const CapacityChangeBodySchema = z.object({
++  supplierId: z.enum(["sup_1", "sup_2", "sup_3"]),
++  fulfilmentPct: z.number().finite().min(0).max(100),
++});
++
+ export function parseOffer(raw: unknown): Offer {
+   return OfferSchema.parse(raw);
+ }
+
+diff --git a/server/modules/negotiation/store.ts b/server/modules/negotiation/store.ts
+--- a/server/modules/negotiation/store.ts
++++ b/server/modules/negotiation/store.ts
+@@ -2,6 +2,7 @@ import { asc, desc, eq, sql } from "drizzle-orm";
+ import { db } from "../../db/client";
+ import { sendEvent } from "../../inngest/client";
+ import type { BaselineLine, Offer } from "./offer";
++import type { SupplierId } from "./personas";
+ import { negotiationMessages, negotiationOffers, negotiations, type NegotiationStatus, type Speaker } from "./schema";
+ 
+ const id = () => crypto.randomUUID();
+@@ -46,8 +47,27 @@ export type NegotiationDetail = NegotiationSummary & {
+     createdAt: string;
+   }>;
+   transcriptBySupplier: Record<string, TranscriptEntry[]>;
++  /**
++   * True only while the Inngest run is in (or at) `wait-capacity-change` after
++   * round 1. Events emitted earlier do not match that wait — the UI must not
++   * invite a capacity click outside this window.
++   */
++  awaitingCapacityChange: boolean;
+ };
+ 
++/** Matches the workflow's post-round-1 wait window (ADR-003). */
++export function computeAwaitingCapacityChange(opts: {
++  status: NegotiationStatus;
++  offers: Array<{ round: number; speaker: "brand" | "supplier" }>;
++  messages: Array<{ speaker: Speaker; body: string }>;
++}): boolean {
++  if (opts.status !== "running") return false;
++  const round1BrandDone = opts.offers.some((o) => o.round === 1 && o.speaker === "brand");
++  if (!round1BrandDone) return false;
++  if (opts.offers.some((o) => o.round >= 2)) return false;
++  if (opts.messages.some((m) => m.speaker === "system" && /curveball/i.test(m.body))) return false;
++  return true;
++}
++
+ export function offerTotal(offer: Offer): number {
+   return offer.lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
+ }
+@@ -131,6 +151,32 @@ export async function setStatus(negotiationId: string, status: NegotiationStatus
+     .where(eq(negotiations.id, negotiationId));
+ }
+ 
++/**
++ * Emits `negotiation/capacity-changed` so a running workflow can re-evaluate
++ * without restarting (ADR-003). The UI and HTTP route both go through this.
++ */
++export async function reportCapacityChange(opts: {
++  negotiationId: string;
++  supplierId: SupplierId;
++  fulfilmentPct: number;
++}): Promise<{ ok: true; negotiationId: string }> {
++  const row = await load(opts.negotiationId);
++  if (!row) {
++    const err = new Error("negotiation not found") as Error & { status?: number };
++    err.status = 404;
++    throw err;
++  }
++  await sendEvent({
++    name: "negotiation/capacity-changed",
++    data: {
++      negotiationId: opts.negotiationId,
++      supplierId: opts.supplierId,
++      fulfilmentPct: opts.fulfilmentPct,
++    },
++  });
++  return { ok: true, negotiationId: opts.negotiationId };
++}
++
+ export async function load(negotiationId: string) {
+   const [row] = await db().select().from(negotiations).where(eq(negotiations.id, negotiationId));
+   return row ?? null;
+@@ -260,6 +306,12 @@ export async function get(negotiationId: string): Promise<NegotiationDetail | nu
+     (transcriptBySupplier[entry.supplierId] ??= []).push(entry);
+   }
+ 
++  const offers = offerRows.map((o) => ({
++    id: o.id,
++    supplierId: o.supplierId,
++    speaker: o.speaker,
++    round: o.round,
++    offer: o.offer,
++    seq: o.seq,
++    createdAt: o.createdAt.toISOString(),
++  }));
++
+   return {
+     id: row.id,
+     status: row.status,
+@@ -269,16 +321,14 @@ export async function get(negotiationId: string): Promise<NegotiationDetail | nu
+     baseline: row.baseline,
+     bestOffer: computeBestOffer(offerRows),
+     messages: messageEntries,
+-    offers: offerRows.map((o) => ({
+-      id: o.id,
+-      supplierId: o.supplierId,
+-      speaker: o.speaker,
+-      round: o.round,
+-      offer: o.offer,
+-      seq: o.seq,
+-      createdAt: o.createdAt.toISOString(),
+-    })),
++    offers,
+     transcriptBySupplier,
++    awaitingCapacityChange: computeAwaitingCapacityChange({
++      status: row.status,
++      offers,
++      messages: messageEntries,
++    }),
+   };
+ }
+
+diff --git a/web/src/pages/negotiation.tsx b/web/src/pages/negotiation.tsx
+--- a/web/src/pages/negotiation.tsx
++++ b/web/src/pages/negotiation.tsx
+@@ -1,6 +1,6 @@
+ import { Link, useParams } from "@tanstack/react-router";
+ import { useState } from "react";
+-import { ago, num, usd, useApi } from "../lib";
++import { ago, api, num, usd, useAction, useApi } from "../lib";
+ import { AgentChip, Badge, Page, Stat, Tabs, Td, Table } from "../ui";
+ 
+ type Offer = {
+@@ -28,7 +28,10 @@ type NegotiationDetail = {
+   createdAt: string;
+   updatedAt: string;
+   bestOffer: { supplierId: string; total: number; offer: Offer } | null;
++  messages: TranscriptEntry[];
+   transcriptBySupplier: Record<string, TranscriptEntry[]>;
++  /** True only after round 1 while the workflow waits for capacity-changed. */
++  awaitingCapacityChange: boolean;
+ };
+ 
+ const SUPPLIER_LABEL: Record<string, string> = {
+@@ -51,10 +54,17 @@ export function NegotiationPage() {
+   const { data, isLoading, isError } = useApi<NegotiationDetail>(id ? `/negotiations/${id}` : null, {
+     refetchInterval: 1_500,
+   });
+ 
++  const capacity = useAction(
++    (vars: { supplierId: "sup_1" | "sup_2" | "sup_3"; fulfilmentPct: number }) =>
++      api.post(`/negotiations/${id}/capacity`, vars),
++  );
++
+   const suppliers = Object.keys(data?.transcriptBySupplier ?? {}).sort();
+   const [tab, setTab] = useState("sup_1");
+   const active = suppliers.includes(tab) ? tab : (suppliers[0] ?? "sup_1");
+   const entries = data?.transcriptBySupplier[active] ?? [];
++  const systemMessages = (data?.messages ?? []).filter((m) => m.speaker === "system");
+ 
+   if (isLoading && !data) {
+@@ -75,6 +85,7 @@ export function NegotiationPage() {
+   }
+ 
+   const best = data.bestOffer;
++  const canCurveball = data.awaitingCapacityChange === true;
+ 
+   return (
+@@ -104,6 +115,21 @@ export function NegotiationPage() {
+         <Stat label="Suppliers" value={String(suppliers.length || 3)} sub="Transcript tabs below" />
+       </div>
+ 
++      {canCurveball ? (
++        <div className="mb-6 flex flex-wrap items-center gap-3">
++          <button
++            type="button"
++            disabled={capacity.isPending}
++            onClick={() => capacity.mutate({ supplierId: "sup_2", fulfilmentPct: 60 })}
++            className="rounded-md border border-line bg-white px-3 py-1.5 text-[13px] text-ink hover:bg-canvas disabled:opacity-50"
++          >
++            {capacity.isPending ? "Sending…" : "Supplier 2 can only fulfill 60%. Re-evaluate"}
++          </button>
++          <span className="text-[12px] text-muted">
++            Round 1 is done — the workflow is waiting for this capacity change.
++          </span>
++        </div>
++      ) : null}
++
+       {best?.offer ? (
+         <div className="mb-6 overflow-x-auto">
+           <div className="mb-2 text-[13px] font-medium">Best offer lines</div>
+@@ -120,6 +146,23 @@ export function NegotiationPage() {
+         </div>
+       ) : null}
+ 
++      {systemMessages.length > 0 ? (
++        <div className="mb-6">
++          <div className="mb-2 text-[13px] font-medium">System / curveball</div>
++          <ul className="space-y-2">
++            {systemMessages.map((e) => (
++              <li key={e.id} className="rounded-lg border border-line px-4 py-3">
++                <div className="mb-1 flex items-center justify-between gap-2">
++                  <span className="text-[12px] font-medium text-muted">System</span>
++                  <span className="text-[11px] text-muted">{ago(e.createdAt)}</span>
++                </div>
++                <p className="text-[13px] text-ink">{e.body}</p>
++              </li>
++            ))}
++          </ul>
++        </div>
++      ) : null}
++
+       <div className="mb-2 text-[13px] font-medium">Live transcript</div>
+       {suppliers.length === 0 ? (
+
+diff --git a/tests/negotiation-workflow.test.ts b/tests/negotiation-workflow.test.ts
+--- a/tests/negotiation-workflow.test.ts
++++ b/tests/negotiation-workflow.test.ts
+@@ -1,13 +1,22 @@
+-import { InngestTestEngine } from "@inngest/test";
++import { InngestTestEngine, mockCtx } from "@inngest/test";
+ import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+ import { sql } from "drizzle-orm";
++import type { Context } from "inngest";
+ import { setFakeResponder, type FakeCall } from "../server/ai/fake-model";
+ import { createApp } from "../server/app";
+ import { db } from "../server/db/client";
+ import { setSendEvent } from "../server/inngest/client";
+ import { runNegotiation } from "../server/inngest/negotiation";
+-import { PERSONAS, create, get, type BaselineLine, type Offer } from "../server/modules/negotiation";
++import {
++  PERSONAS,
++  appendOffer,
++  create,
++  get,
++  setStatus,
++  type BaselineLine,
++  type Offer,
++} from "../server/modules/negotiation";
+ import { CreateNegotiationBodySchema } from "../server/modules/negotiation/offer";
+ import { freshDb } from "./helpers";
+ 
++/**
++ * @inngest/test cannot mock waitForEvent via `steps` on Inngest v4
++ * (EventValidationError — inngest-js#1652). Stub the tool through transformCtx
++ * while keeping mockCtx spies on step.run.
++ */
++function withWaitForEventResult(result: unknown) {
++  return (rawCtx: Context.Any) => {
++    const ctx = mockCtx(rawCtx);
++    (ctx.step.waitForEvent as unknown as { mockImplementation: (fn: (...args: unknown[]) => unknown) => void }).mockImplementation(
++      async () => result,
++    );
++    return ctx;
++  };
++}
++
+ /**
+  * Stage 4 (workflow card): negotiation/started → Inngest rounds with one
+  * step.run per agent turn; messages and offers persist for the live transcript.
+  */
+@@ -127,6 +154,8 @@ describe("negotiation/started Inngest workflow", () => {
+     const engine = new InngestTestEngine({
+       function: runNegotiation,
+       events: [{ name: "negotiation/started", data: { negotiationId: created.id } }],
++      // No curveball: timeout → null (stubbed; see withWaitForEventResult).
++      transformCtx: withWaitForEventResult(null),
+     });
+     const { result, ctx } = await engine.execute();
+@@ -187,6 +216,193 @@ describe("negotiation/started Inngest workflow", () => {
+   });
+ });
+ 
++describe("negotiation capacity-change curveball", () => {
++  test("capacity event re-evaluates without re-running completed round-1 steps", async () => {
++    const created = await create({ baseline, guidanceNote: "prioritise quality and cover the full order", emit: false });
++
++    // Round 1 openings + brand counter, then explain after the curveball, then round-2 concession.
++    const calls = scriptToolTurns([
++      ...openingQueue().slice(0, 8), // three openings + brand counter (tool+text each)
++      // explainRecommendation is prose (no tools)
++      "Split 60% to Supplier 2 and 40% to Supplier 3: keep S2 quality on most of the order, fill the gap with S3's speed — trade-off is a slightly higher blended cost and package lead time of max(S2,S3).",
++      {
++        toolName: "submit_offer",
++        args: {
++          leadTimeDays: 14,
++          paymentTerms: "30/70",
++          instalments: [
++            { pct: 30, when: "order" },
++            { pct: 70, when: "shipment" },
++          ],
++          lines: baseline.map((l) => ({
++            sku: l.sku,
++            quantity: l.quantity,
++            unitPrice: Number((l.unitPrice * PERSONAS.sup_3.openPriceMultiplier * 0.97).toFixed(4)),
++          })),
++          message: "moved on price and terms",
++        },
++      },
++      "conceded",
++    ]);
++
++    // Phase 1: run until the workflow registers waitForEvent (after round 1).
++    // executeStep does not return `run` for WaitForEvent, so drive the engine directly.
++    const engine = new InngestTestEngine({
++      function: runNegotiation,
++      events: [{ name: "negotiation/started", data: { negotiationId: created.id } }],
++    });
++    const boot = await (engine as unknown as {
++      individualExecution: (opts?: object) => Promise<{ run: { waitFor: Function } }>;
++    }).individualExecution({ disableImmediateExecution: true });
++    const found = (await boot.run.waitFor("steps-found", {
++      steps: [{ id: "wait-capacity-change" }],
++    })) as {
++      result: { steps: Array<{ op: string }> };
++      ctx: { step: { waitForEvent: { mock: { calls: unknown[][] } } } };
++      run: { options: { testEngine: InngestTestEngine } };
++    };
++    expect(found.result.steps.some((s) => s.op === "WaitForEvent")).toBe(true);
++
++    const waitCalls = found.ctx.step.waitForEvent.mock.calls;
++    expect(waitCalls[0]?.[0]).toBe("wait-capacity-change");
++    expect(waitCalls[0]?.[1]).toMatchObject({
++      event: "negotiation/capacity-changed",
++      if: expect.stringContaining(created.id),
++    });
++
++    const afterRound1 = await get(created.id);
++    expect(afterRound1).not.toBeNull();
++    const round1OfferCount = afterRound1!.offers.filter((o) => o.round === 1).length;
++    expect(round1OfferCount).toBeGreaterThanOrEqual(4); // 3 supplier openings + brand counter
++    const modelCallsAfterRound1 = calls.length;
++
++    // Phase 2: resume from memoised step state on the run that paused at the wait;
++    // stub waitForEvent with the curveball (steps-mock is broken on Inngest v4 — #1652).
++    // transformCtx must be set via clone — individualExecution reads this.options.transformCtx only.
++    const { result, ctx } = await found.run.options.testEngine
++      .clone({
++        transformCtx: withWaitForEventResult({
++          name: "negotiation/capacity-changed",
++          data: { negotiationId: created.id, supplierId: "sup_2", fulfilmentPct: 60 },
++        }),
++      })
++      .execute();
++
++    expect(result).toMatchObject({ ok: true, negotiationId: created.id, status: "completed" });
++
++    // Completed round-1 agent turns are not re-run: only explain + concession consume new model calls.
++    expect(calls.length).toBe(modelCallsAfterRound1 + 3); // explain text + concession tool + concession text
++
++    const stepIds = (ctx.step.run as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => c[0]);
++    expect(stepIds).toContain("record-capacity-curveball");
++    expect(stepIds).toContain("reevaluate-after-capacity");
++
++    const detail = await get(created.id);
++    expect(detail).not.toBeNull();
++    // Round-1 offers are kept; no duplicates from a restart.
++    expect(detail!.offers.filter((o) => o.round === 1)).toHaveLength(round1OfferCount);
++
++    const curveballMsg = detail!.messages.find((m) => /curveball|only fulfil|only fulfill|60%/i.test(m.body));
++    expect(curveballMsg).toBeDefined();
++    expect(curveballMsg!.speaker).toBe("system");
++
++    const reevalMsg = detail!.messages.find(
++      (m) => m.speaker === "brand" && (/split|60%|40%|trade-?off/i.test(m.body) || /Supplier 2/i.test(m.body)),
++    );
++    expect(reevalMsg).toBeDefined();
++    expect(reevalMsg!.body).toMatch(/60%/);
++    expect(reevalMsg!.body).toMatch(/40%|trade-?off/i);
++  });
++
++  test("POST /api/negotiations/:id/capacity emits negotiation/capacity-changed", async () => {
++    const created = await create({ baseline, guidanceNote: "cover the order", emit: false });
++    const sent: Array<{ name: string; data: Record<string, unknown> }> = [];
++    setSendEvent(async (payload) => {
++      const events = Array.isArray(payload) ? payload : [payload];
++      for (const e of events) {
++        sent.push({ name: String(e.name), data: (e.data ?? {}) as Record<string, unknown> });
++      }
++      return { ids: ["capacity-event-id"] };
++    });
++
++    const app = createApp();
++    const res = await app.request(`/api/negotiations/${created.id}/capacity`, {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ supplierId: "sup_2", fulfilmentPct: 60 }),
++    });
++    expect(res.status).toBe(202);
++    const body = (await res.json()) as { ok: boolean; negotiationId: string };
++    expect(body).toMatchObject({ ok: true, negotiationId: created.id });
++    expect(sent).toEqual([
++      {
++        name: "negotiation/capacity-changed",
++        data: { negotiationId: created.id, supplierId: "sup_2", fulfilmentPct: 60 },
++      },
++    ]);
++  });
++
++  test("awaitingCapacityChange is true only while the workflow is in the wait-capacity window", async () => {
++    const created = await create({ baseline, guidanceNote: "cover the order", emit: false });
++    const sampleOffer = (supplierId: string): Offer => ({
++      supplierId,
++      leadTimeDays: 30,
++      paymentTerms: "30/70",
++      instalments: [
++        { pct: 30, when: "order" },
++        { pct: 70, when: "shipment" },
++      ],
++      lines: baseline.map((l) => ({ sku: l.sku, quantity: l.quantity, unitPrice: l.unitPrice })),
++    });
++
++    // Pending / early running: waitForEvent is not registered yet — UI must not invite a click.
++    let detail = await get(created.id);
++    expect(detail!.awaitingCapacityChange).toBe(false);
++
++    await setStatus(created.id, "running");
++    for (const supplierId of ["sup_1", "sup_2", "sup_3"] as const) {
++      await appendOffer({
++        negotiationId: created.id,
++        supplierId,
++        speaker: "supplier",
++        round: 1,
++        offer: sampleOffer(supplierId),
++        message: `${supplierId} opening`,
++      });
++    }
++    detail = await get(created.id);
++    expect(detail!.awaitingCapacityChange).toBe(false);
++
++    // Round 1 brand counter persisted: workflow is at (or entering) wait-capacity-change.
++    await appendOffer({
++      negotiationId: created.id,
++      supplierId: "sup_3",
++      speaker: "brand",
++      round: 1,
++      offer: { ...sampleOffer("sup_3"), message: "counter" },
++      message: "Brand counter",
++    });
++    detail = await get(created.id);
++    expect(detail!.awaitingCapacityChange).toBe(true);
++
++    const app = createApp();
++    const http = (await (await app.request(`/api/negotiations/${created.id}`)).json()) as {
++      awaitingCapacityChange: boolean;
++    };
++    expect(http.awaitingCapacityChange).toBe(true);
++
++    // Once round 2 starts, the wait window is over.
++    await appendOffer({
++      negotiationId: created.id,
++      supplierId: "sup_3",
++      speaker: "supplier",
++      round: 2,
++      offer: sampleOffer("sup_3"),
++      message: "revised",
++    });
++    detail = await get(created.id);
++    expect(detail!.awaitingCapacityChange).toBe(false);
++  });
++});
++
+ describe("POST /api/negotiations baseline bounds", () => {
+   const validLine = { sku: "PHS001-OBS-XL", quantity: 5000, unitPrice: 7 };
+ 
+(drizzle 0002_pending.sql / meta journal+snapshot also differ from HEAD — local generate noise; full binary/json omitted here; tag 0002_pending added to journal.)
+
+======== 3. git diff --cached ========
+(empty — nothing staged)
+
+======== 4. git diff --name-status HEAD ========
+M	drizzle/meta/0002_snapshot.json
+M	drizzle/meta/_journal.json
+A	drizzle/0002_pending.sql
+M	server/app.ts
+M	server/inngest/negotiation.ts
+M	server/modules/negotiation/agents.ts
+M	server/modules/negotiation/index.ts
+M	server/modules/negotiation/offer.ts
+M	server/modules/negotiation/store.ts
+M	tests/negotiation-workflow.test.ts
+M	web/src/pages/negotiation.tsx
+??	.agent-git-dump.py
+??	.agent-git-out.py
+??	.agent-git-reconstructed.txt
+??	.agent-head-client.ts
