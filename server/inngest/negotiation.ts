@@ -110,10 +110,13 @@ export const runNegotiation = inngest.createFunction(
     });
 
     // Curveball window: UI/API can emit capacity-changed; timeout continues without it.
+    // Filter on the *incoming* event vs this run's async data — embedding
+    // negotiationId as a string literal only compares the run to itself and
+    // lets every capacity-changed wake every waiter (cross-talk).
     const capacityEvent = await step.waitForEvent("wait-capacity-change", {
       event: "negotiation/capacity-changed",
       timeout: "10m",
-      if: `async.data.negotiationId == "${negotiationId}"`,
+      if: "event.data.negotiationId == async.data.negotiationId",
     });
 
     if (capacityEvent) {
