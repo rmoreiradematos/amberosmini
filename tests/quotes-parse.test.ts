@@ -93,6 +93,58 @@ describe("parseQuotation on the 4 fixtures", () => {
     expect(q.lines[0]!.rawSku).toBe("AT008-ICB-L");
     expect(q.lines[0]!.description).toBe("Performance Base Layer Tee");
   });
+
+  test("quotation_4: swapped 单价/数量 columns are fixed and flagged once", async () => {
+    const q = await parseQuotation(await readWorkbook(await fixture(4)), FAKE);
+    expect(q.lines[0]!.tiers).toEqual([{ minQty: 1000, unitPrice: 45 }]);
+    expect(q.lines.find((l) => l.rawSku === "ABC007-SRD-XS")!.tiers).toEqual([{ minQty: 350, unitPrice: 78.5 }]);
+    const swapped = q.issues.filter((i) => i.kind === "swapped-columns");
+    expect(swapped).toHaveLength(1);
+    expect(swapped[0]!.message).toContain("单价");
+    expect(swapped[0]!.message).toContain("数量");
+  });
+});
+
+describe("swapped price and quantity columns in parseQuotation", () => {
+  test("correct Chinese headers are not swapped", async () => {
+    const q = await parseQuotation(
+      [
+        sheet("报价", [
+          ["货号", "数量", "单价"],
+          ["AB001-RED-M", 2000, 8.8],
+          ["AB002-RED-M", 500, 12.5],
+        ]),
+      ],
+      FAKE,
+    );
+    expect(q.lines).toEqual([
+      { rawSku: "AB001-RED-M", tiers: [{ minQty: 2000, unitPrice: 8.8 }] },
+      { rawSku: "AB002-RED-M", tiers: [{ minQty: 500, unitPrice: 12.5 }] },
+    ]);
+    expect(q.issues.filter((i) => i.kind === "swapped-columns")).toEqual([]);
+  });
+
+  test("mislabelled columns like quotation_4 are swapped; expensive round prices are not", async () => {
+    const swapped = await parseQuotation(
+      [sheet("S", [["SKU", "单价", "数量"], ["A", 1000, 45], ["B", 500, 78.5]])],
+      FAKE,
+    );
+    expect(swapped.lines).toEqual([
+      { rawSku: "A", tiers: [{ minQty: 1000, unitPrice: 45 }] },
+      { rawSku: "B", tiers: [{ minQty: 500, unitPrice: 78.5 }] },
+    ]);
+    expect(swapped.issues.filter((i) => i.kind === "swapped-columns")).toHaveLength(1);
+
+    const ok = await parseQuotation(
+      [sheet("S", [["SKU", "Unit price", "Qty"], ["A", 1200, 50], ["B", 3500, 20]])],
+      FAKE,
+    );
+    expect(ok.lines).toEqual([
+      { rawSku: "A", tiers: [{ minQty: 50, unitPrice: 1200 }] },
+      { rawSku: "B", tiers: [{ minQty: 20, unitPrice: 3500 }] },
+    ]);
+    expect(ok.issues.filter((i) => i.kind === "swapped-columns")).toEqual([]);
+  });
 });
 
 describe("header detection by meaning, not position", () => {

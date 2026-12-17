@@ -7,8 +7,8 @@
       "description": "Performance Base Layer Tee",
       "tiers": [
         {
-          "minQty": 45,
-          "unitPrice": 1000
+          "minQty": 1000,
+          "unitPrice": 45
         }
       ]
     },
@@ -17,8 +17,8 @@
       "description": "Packable Rain Cap",
       "tiers": [
         {
-          "minQty": 78.5,
-          "unitPrice": 350
+          "minQty": 350,
+          "unitPrice": 78.5
         }
       ]
     },
@@ -27,8 +27,8 @@
       "description": "Backcountry Insulated Pant",
       "tiers": [
         {
-          "minQty": 6.25,
-          "unitPrice": 5000
+          "minQty": 5000,
+          "unitPrice": 6.25
         }
       ]
     },
@@ -37,8 +37,8 @@
       "description": "Ribbed Rollneck",
       "tiers": [
         {
-          "minQty": 22.9,
-          "unitPrice": 800
+          "minQty": 800,
+          "unitPrice": 22.9
         }
       ]
     },
@@ -47,8 +47,8 @@
       "description": "Youth Thermo Zip",
       "tiers": [
         {
-          "minQty": 115,
-          "unitPrice": 400
+          "minQty": 400,
+          "unitPrice": 115
         }
       ]
     },
@@ -57,8 +57,8 @@
       "description": "Axis",
       "tiers": [
         {
-          "minQty": 18.75,
-          "unitPrice": 6000
+          "minQty": 6000,
+          "unitPrice": 18.75
         }
       ]
     },
@@ -67,8 +67,8 @@
       "description": "Traverse M",
       "tiers": [
         {
-          "minQty": 35.5,
-          "unitPrice": 700
+          "minQty": 700,
+          "unitPrice": 35.5
         }
       ]
     },
@@ -77,8 +77,8 @@
       "description": "Cargo Recon Pant",
       "tiers": [
         {
-          "minQty": 28,
-          "unitPrice": 1500
+          "minQty": 1500,
+          "unitPrice": 28
         }
       ]
     },
@@ -87,8 +87,8 @@
       "description": "Aero Vent Cap",
       "tiers": [
         {
-          "minQty": 95,
-          "unitPrice": 450
+          "minQty": 450,
+          "unitPrice": 95
         }
       ]
     },
@@ -97,8 +97,8 @@
       "description": "Lumen Fleece-Lined Pant",
       "tiers": [
         {
-          "minQty": 19.99,
-          "unitPrice": 1200
+          "minQty": 1200,
+          "unitPrice": 19.99
         }
       ]
     },
@@ -107,8 +107,8 @@
       "description": "Strata",
       "tiers": [
         {
-          "minQty": 32,
-          "unitPrice": 200
+          "minQty": 200,
+          "unitPrice": 32
         }
       ]
     },
@@ -117,8 +117,8 @@
       "description": "Packable Softcap",
       "tiers": [
         {
-          "minQty": 65,
-          "unitPrice": 500
+          "minQty": 500,
+          "unitPrice": 65
         }
       ]
     },
@@ -127,8 +127,8 @@
       "description": "Nitra Mini",
       "tiers": [
         {
-          "minQty": 14.5,
-          "unitPrice": 1500
+          "minQty": 1500,
+          "unitPrice": 14.5
         }
       ]
     },
@@ -137,8 +137,8 @@
       "description": "Alpine Elbow Sleeve",
       "tiers": [
         {
-          "minQty": 55,
-          "unitPrice": 300
+          "minQty": 300,
+          "unitPrice": 55
         }
       ]
     },
@@ -147,8 +147,8 @@
       "description": "Shield Visor Cap",
       "tiers": [
         {
-          "minQty": 38,
-          "unitPrice": 600
+          "minQty": 600,
+          "unitPrice": 38
         }
       ]
     },
@@ -157,8 +157,8 @@
       "description": "Powder Shell Pant",
       "tiers": [
         {
-          "minQty": 9.5,
-          "unitPrice": 2000
+          "minQty": 2000,
+          "unitPrice": 9.5
         }
       ]
     },
@@ -167,8 +167,8 @@
       "description": "Rescue Tech",
       "tiers": [
         {
-          "minQty": 17,
-          "unitPrice": 5000
+          "minQty": 5000,
+          "unitPrice": 17
         }
       ]
     },
@@ -177,8 +177,8 @@
       "description": "Traverse Shell Pant",
       "tiers": [
         {
-          "minQty": 25.5,
-          "unitPrice": 900
+          "minQty": 900,
+          "unitPrice": 25.5
         }
       ]
     },
@@ -187,8 +187,8 @@
       "description": "Hybrid Speed Probe",
       "tiers": [
         {
-          "minQty": 85,
-          "unitPrice": 350
+          "minQty": 350,
+          "unitPrice": 85
         }
       ]
     },
@@ -197,8 +197,8 @@
       "description": "Kids Recycled Shell Bib",
       "tiers": [
         {
-          "minQty": 16,
-          "unitPrice": 1500
+          "minQty": 1500,
+          "unitPrice": 16
         }
       ]
     },
@@ -207,8 +207,8 @@
       "description": "Backcountry Insulated Pant",
       "tiers": [
         {
-          "minQty": 15,
-          "unitPrice": 1000
+          "minQty": 1000,
+          "unitPrice": 15
         }
       ]
     },
@@ -217,8 +217,8 @@
       "description": "Nomad 106",
       "tiers": [
         {
-          "minQty": 30,
-          "unitPrice": 750
+          "minQty": 750,
+          "unitPrice": 30
         }
       ]
     },
@@ -227,8 +227,8 @@
       "description": "Insulated Alpine Pant",
       "tiers": [
         {
-          "minQty": 12.5,
-          "unitPrice": 1200
+          "minQty": 1200,
+          "unitPrice": 12.5
         }
       ]
     }
@@ -236,5 +236,11 @@
   "terms": {
     "leadTimeDays": 60
   },
-  "issues": []
+  "issues": [
+    {
+      "kind": "swapped-columns",
+      "sheet": "Sheet1",
+      "message": "Swapped the \"单价\" and \"数量\" columns: the \"数量\" column has decimal values (78.5, 6.25, 22.9), which a quantity cannot have, while the \"单价\" column holds round whole numbers (1000, 350, 5000) larger than them, as quantities are. Check the prices and quantities against the original file."
+    }
+  ]
 }
