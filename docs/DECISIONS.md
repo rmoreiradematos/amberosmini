@@ -14,11 +14,11 @@ Build order follows [PLAN.md](./PLAN.md#stages). The table ties each shipped sta
 | 3 | Upload, review UI, guidance note | ADR-001, ADR-002 |
 | 4 | Supplier personas, brand agent, Inngest negotiation workflow | ADR-003, ADR-004, ADR-007 |
 | 5 | Curveball without restart, scoring, explanation | ADR-003, ADR-005 |
-| 6 | Idempotent PO conversion, list, post-commit events | ADR-006 |
+| 6 | Idempotent PO conversion, list, post-commit events | ADR-006, ADR-026 |
 | 7 | Factory previews, PR flow, smoke / golden-path E2E, docs | ADR-011–019 |
 | — | In-module FKs, CHECK constraints, enum constants | ADR-020 |
 
-Factory-only stages (parallel cards, merge-time migrations) apply to every schema-changing card: ADR-015, ADR-016, ADR-017.
+Factory-only stages (parallel cards, merge-time migrations) apply to every schema-changing card: ADR-015, ADR-016, ADR-017. Money columns follow ADR-026.
 
 ## Migration story (shipped)
 
@@ -203,3 +203,20 @@ Previews (ADR-011) migrate and seed from `main`, then apply the card's pending s
 **Cost.** Invalid rows fail at insert/update with a Postgres error instead of a typed app error; stores and routes already map failures. Migrations grow CHECKs, FKs, unique `(parent_id, seq)` and indexes on new FK columns.
 
 **Revisit when.** A module split needs referential integrity across services — then use explicit sync or an outbox, not a cross-schema FK.
+
+## ADR-026: Store money and percentages as numeric, not real
+
+**Context.** `purchasing.purchase_orders.total` / `share_pct` and `quotes.quotation_tiers.unit_price` / `discount_pct` were Postgres `real` (32-bit float). Money in floating point loses cents; reviewers flag it immediately. PO totals summed with IEEE floats fail the classic `0.1 + 0.2 !== 0.3` case.
+
+**Decision.**
+- Money and percentages use `numeric` with explicit precision/scale: `numeric(14, 4)` for unit prices, `numeric(14, 2)` for PO totals, `numeric(5, 2)` for percentages (`share_pct`, `discount_pct`).
+- Drizzle columns use `mode: "number"` so inserts and selects stay typed as JS `number` at the store boundary; callers do not see strings.
+- `quotation_tiers.min_qty` is `integer` (every fixture and parsed quote uses whole units).
+- PO totals are computed in integer cents (`Math.round(qty * price * 100)` summed, then `/ 100`), never by summing floats.
+- The migration that retypes these columns is destructive per the migration lint (`ALTER ... TYPE`). At merge it must carry `-- destructive: real → numeric for money, values are preserved by the cast`.
+
+**Why.** Exact cents and percentages in the database; the application API stays number-shaped; casting `real` → `numeric` keeps existing values.
+
+**Cost.** One destructive migration at merge (lint override required). JS `number` still cannot represent every `numeric` value; scale is small enough for this domain.
+
+**Revisit when.** Multi-currency with more than 4 decimal places, or totals that must stay exact beyond IEEE `number` (then switch to integer cents in the column or `mode: "string"`).
