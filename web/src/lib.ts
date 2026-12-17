@@ -11,7 +11,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   get: <T = any>(path: string) => request<T>(path),
-  post: <T = any>(path: string, body?: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) }),
+  post: <T = any>(path: string, body?: unknown, init?: RequestInit) =>
+    request<T>(path, { ...init, method: "POST", body: JSON.stringify(body ?? {}) }),
   patch: <T = any>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body ?? {}) }),
   /** Multipart upload: do not set Content-Type so the browser adds the boundary. */
   upload: async <T = any>(path: string, form: FormData): Promise<T> => {

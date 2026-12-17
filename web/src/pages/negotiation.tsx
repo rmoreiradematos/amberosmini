@@ -1,7 +1,7 @@
-import { Link, useParams } from "@tanstack/react-router";
-import { useState } from "react";
-import { ago, num, usd, useApi } from "../lib";
-import { AgentChip, Badge, Page, Stat, Tabs, Td, Table } from "../ui";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { useRef, useState } from "react";
+import { ago, api, num, usd, useAction, useApi } from "../lib";
+import { AgentChip, Badge, Button, Page, Stat, Tabs, Td, Table } from "../ui";
 
 type Offer = {
   supplierId: string;
@@ -23,7 +23,7 @@ type TranscriptEntry = {
 
 type NegotiationDetail = {
   id: string;
-  status: "pending" | "running" | "completed" | "failed";
+  status: "pending" | "running" | "completed" | "failed" | "converted";
   guidanceNote: string;
   createdAt: string;
   updatedAt: string;
@@ -42,11 +42,13 @@ const STATUS_TONE: Record<NegotiationDetail["status"], "gray" | "blue" | "green"
   running: "blue",
   completed: "green",
   failed: "red",
+  converted: "green",
 };
 
 /** Live per-supplier transcript and the current best offer for one negotiation. */
 export function NegotiationPage() {
   const { id } = useParams({ from: "/negotiations/$id" });
+  const navigate = useNavigate();
   const { data, isLoading, isError } = useApi<NegotiationDetail>(id ? `/negotiations/${id}` : null, {
     refetchInterval: 1_500,
   });
@@ -55,6 +57,24 @@ export function NegotiationPage() {
   const [tab, setTab] = useState("sup_1");
   const active = suppliers.includes(tab) ? tab : (suppliers[0] ?? "sup_1");
   const entries = data?.transcriptBySupplier[active] ?? [];
+
+  /** Stable across double-clicks so the Idempotency-Key actually dedupes. */
+  const convertKey = useRef<string | null>(null);
+  const convert = useAction(
+    () => {
+      convertKey.current ??= crypto.randomUUID();
+      return api.post<{ purchaseOrders: { id: string }[] }>(
+        `/negotiations/${id}/purchase-orders`,
+        {},
+        { headers: { "Idempotency-Key": convertKey.current } },
+      );
+    },
+    (r) => {
+      const first = r.purchaseOrders[0];
+      if (first) void navigate({ to: "/purchase-orders/$id", params: { id: first.id } });
+      else void navigate({ to: "/purchase-orders" });
+    },
+  );
 
   if (isLoading && !data) {
     return (
@@ -75,6 +95,8 @@ export function NegotiationPage() {
   }
 
   const best = data.bestOffer;
+  const canConvert = data.status === "completed";
+  const converted = data.status === "converted";
 
   return (
     <Page
@@ -86,9 +108,21 @@ export function NegotiationPage() {
       }
       kicker={data.id}
       actions={
-        <Link to="/negotiations" className="text-[13px] text-muted hover:text-ink">
-          All negotiations
-        </Link>
+        <div className="flex items-center gap-3">
+          {canConvert ? (
+            <Button disabled={convert.isPending} onClick={() => convert.mutate()}>
+              {convert.isPending ? "Converting…" : "Convert to PO"}
+            </Button>
+          ) : null}
+          {converted ? (
+            <Link to="/purchase-orders" className="text-[13px] text-brand hover:underline">
+              View purchase orders
+            </Link>
+          ) : null}
+          <Link to="/negotiations" className="text-[13px] text-muted hover:text-ink">
+            All negotiations
+          </Link>
+        </div>
       }
     >
       {data.guidanceNote ? <p className="mb-4 max-w-[720px] text-[13px] text-muted">Guidance: {data.guidanceNote}</p> : null}
