@@ -44,7 +44,7 @@ flowchart LR
   negotiation -->|"Mastra agents\nin step.run"| INN
 ```
 
-Golden rules (see [docs/DECISIONS.md](docs/DECISIONS.md)): **agents propose, code decides**; **every model call is a durable step**; **commits are explicit** (idempotent PO conversion with post-commit events).
+Golden rules (see [docs/DECISIONS.md](docs/DECISIONS.md)): **agents propose, code decides**; **negotiation model calls are durable steps**; **commits are explicit** (idempotent PO conversion with post-commit events). The one model call on upload, mapping a header the dictionary missed, is not a step: it times out and the column stays unplaced (ADR-028).
 
 ## Run it
 

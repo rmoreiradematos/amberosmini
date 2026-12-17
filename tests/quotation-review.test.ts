@@ -140,14 +140,25 @@ describe("quotation review", () => {
     expect(reading.needsConfirm).toBe(true);
     expect(reading.proposal.minQty).toBe(5000);
 
-    const chosen = await createApp().request(`/api/quotations/${q.id}/quantity`, {
+    const forged = await createApp().request(`/api/quotations/${q.id}/quantity`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "order-tier", minQty: 500, source: "option" }),
+      body: JSON.stringify({
+        kind: "order-tier",
+        minQty: 500,
+        source: "text",
+        confirm: true,
+        reading: "Negotiate the whole order at 5,000 units.",
+      }),
     });
-    expect(chosen.status).toBe(200);
-    const saved = (await chosen.json()) as Quotation;
+    expect(forged.status).toBe(200);
+    const saved = (await forged.json()) as Quotation;
     expect(saved.quantityDecision?.kind).toBe("order-tier");
+    if (saved.quantityDecision?.kind === "order-tier") {
+      expect(saved.quantityDecision.minQty).toBe(500);
+      expect(saved.quantityDecision.reading).toContain("500");
+      expect(saved.quantityDecision.reading).not.toContain("5,000");
+    }
 
     const start = await createApp().request(`/api/quotations/${q.id}/start-negotiation`, { method: "POST" });
     expect(start.status).toBe(202);

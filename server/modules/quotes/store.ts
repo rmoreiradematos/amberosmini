@@ -10,6 +10,8 @@ import {
   decisionFromProposal,
   interpretQuantity,
   quantitiesInAsk,
+  readingForProposal,
+  textKeepsQuantities,
   tierForDecision,
   type QuantityAsk,
   type QuantityDecision,
@@ -337,8 +339,9 @@ export async function confirmQuantity(
   if (q.quantityAsk.kind === "none") {
     throw Object.assign(new Error("This quotation already has one quantity per line."), { status: 400 });
   }
+  const lines = q.lines.filter((l) => !l.excluded).map((l) => ({ sku: l.rawSku, tiers: l.tiers }));
   if (body.kind === "text") {
-    const read = interpretQuantity(q.quantityAsk, body.text);
+    const read = interpretQuantity(q.quantityAsk, body.text, lines);
     if ("error" in read) throw Object.assign(new Error(read.error), { status: 400 });
     return { needsConfirm: true, reading: read.proposal.reading, proposal: read.proposal };
   }
@@ -347,14 +350,15 @@ export async function confirmQuantity(
   }
   if (body.source === "option") {
     const phrase = body.kind === "order-tier" ? String(body.minQty) : `${body.bound} breakpoint`;
-    const read = interpretQuantity(q.quantityAsk, phrase);
+    const read = interpretQuantity(q.quantityAsk, phrase, lines);
     if ("error" in read) throw Object.assign(new Error(read.error), { status: 400 });
     body = { ...read.proposal, source: "option", confirm: true };
   }
   if (!proposalMatches(q.quantityAsk, body)) {
     throw Object.assign(new Error("That quantity is not one of the options on this quotation."), { status: 400 });
   }
-  const decision = decisionFromProposal(body, body.source, new Date().toISOString());
+  const proposal = { ...body, reading: readingForProposal(q.quantityAsk, body) };
+  const decision = decisionFromProposal(proposal, body.source, new Date().toISOString());
   await db().update(quotations).set({ quantityDecision: decision }).where(eq(quotations.id, quotationId));
   return requireQuotation(quotationId);
 }
@@ -373,7 +377,7 @@ export async function voiceQuantityQuestion(quotationId: string): Promise<{ prom
         prompt: base,
       })
     ).trim();
-    const kept = quantitiesInAsk(q.quantityAsk).every((n) => text.includes(n.toLocaleString("en-US")) || text.includes(String(n)));
+    const kept = textKeepsQuantities(text, quantitiesInAsk(q.quantityAsk));
     return { prompt: kept ? text : base };
   } catch {
     return { prompt: base };
@@ -395,10 +399,15 @@ export async function startNegotiation(quotationId: string): Promise<{ ok: true;
     ].filter(Boolean);
     throw Object.assign(new Error(`Resolve or exclude blocking lines before negotiating (${parts.join(", ")}).`), { status: 400 });
   }
-  if (q.quantityAsk.kind !== "none" && !q.quantityDecision) {
+  if (q.quantityAsk.kind !== "none" && (!q.quantityDecision || !proposalMatches(q.quantityAsk, q.quantityDecision))) {
     throw Object.assign(new Error("Confirm the purchase quantity before negotiating."), { status: 400 });
   }
-  const baseline = baselineFromQuotation(q);
+  let baseline: negotiation.BaselineLine[];
+  try {
+    baseline = baselineFromQuotation(q);
+  } catch (err) {
+    throw Object.assign(new Error(err instanceof Error ? err.message : String(err)), { status: 400 });
+  }
   if (!baseline.length) {
     throw Object.assign(new Error("No negotiable lines with a price tier remain on this quotation."), { status: 400 });
   }

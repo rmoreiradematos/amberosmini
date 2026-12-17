@@ -15,7 +15,7 @@ export type FakeToolCall = { toolName: string; args: unknown; toolCallId?: strin
 /** Text, or tool calls (and optional closing text). Existing scripts that return a string keep working. */
 export type FakeReply = string | { text?: string; toolCalls?: FakeToolCall[] };
 
-export type FakeResponder = (call: FakeCall) => FakeReply;
+export type FakeResponder = (call: FakeCall) => FakeReply | Promise<FakeReply>;
 
 type BaselineLine = { sku: string; quantity: number; unitPrice: number };
 
@@ -284,7 +284,7 @@ export function fakeModel(): LanguageModelV4 {
         .map((part) => part.text ?? "")
         .join("\n");
       const tools = (options.tools ?? []).map((t) => ("name" in t ? t.name : "")).filter(Boolean);
-      const reply = responder({ system, prompt, wantsJson: options.responseFormat?.type === "json", tools });
+      const reply = await responder({ system, prompt, wantsJson: options.responseFormat?.type === "json", tools });
 
       if (typeof reply !== "string" && reply.toolCalls?.length) {
         const content: LanguageModelV4Content[] = reply.toolCalls.map((tc, i) => ({

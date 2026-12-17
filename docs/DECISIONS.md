@@ -10,7 +10,7 @@ Build order follows [PLAN.md](./PLAN.md#stages). The table ties each shipped sta
 |-------|------------|------|
 | 0 | Shell, Postgres, Inngest, Mastra in a step, Chief of Staff / ⌘K over catalog | ADR-007, ADR-008, ADR-009, ADR-010 |
 | 1 | Brand-scoped SKU matcher | ADR-002 |
-| 2 | XLSX parser (grid, headers, tiers, swap detection) | ADR-001, ADR-007 |
+| 2 | XLSX parser (grid, headers, tiers, swap detection) | ADR-001, ADR-007, ADR-028 |
 | 3 | Upload, review UI, guidance note | ADR-001, ADR-002 |
 | 4 | Supplier personas, brand agent, Inngest negotiation workflow | ADR-003, ADR-004, ADR-007 |
 | 5 | Curveball without restart, scoring, explanation | ADR-003, ADR-005 |
@@ -232,3 +232,13 @@ Previews (ADR-011) migrate and seed from `main`, then apply the card's pending s
 **Cost.** No dashboards, no retention beyond the terminal, the preview log file, and the panel's last 80 lines. The boot line in `server/index.ts` is still plain text.
 
 **Revisit when.** More than one machine runs the API and someone has to search across them. Then ship the same JSON to a collector; do not add a second logging style in the modules.
+
+## ADR-028 The upload stays synchronous; the header fallback has a timeout
+
+**Decision.** `POST /quotations` parses, matches and stores the file before it responds. The buyer needs the lines to resolve matches and confirm quantity. The parser is code. The only model call on that path maps headers the dictionary does not know (ADR-001). That call waits at most 8 seconds. If it times out or fails, each unknown column becomes an `unplaced-column` issue and the upload still returns. It is not an Inngest step.
+
+**Why.** These files are small and the parse is deterministic, so a job, a poll and a "processing" page would hide the result the next step needs. A model call inside the request is the one way the upload can hang, which is what the timeout closes. Negotiation calls stay durable steps (ADR-003): they are many, slow, and must resume. This one is optional and already has a safe failure.
+
+**Cost.** A slow model answer is dropped and the buyer places the column by hand. The timed-out request may still finish in the background; it cannot change the quotation.
+
+**Revisit when.** Files get large, or arrive as PDF or images that need OCR; the header fallback runs on more than a few percent of uploads; or uploads come in a batch. Then accept the file, return an id, and parse in a durable step.

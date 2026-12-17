@@ -149,7 +149,7 @@ function readingFor(ask: QuantityAsk, proposal: { kind: "order-tier"; minQty: nu
 }
 
 /** Map a free-text reply onto one structured proposal. The caller saves it only after confirm. */
-export function interpretQuantity(ask: QuantityAsk, text: string): { proposal: QuantityProposal } | { error: string } {
+export function interpretQuantity(ask: QuantityAsk, text: string, lines: QtyLine[] = []): { proposal: QuantityProposal } | { error: string } {
   const raw = text.trim();
   if (!raw) return { error: "Write a quantity, or pick one of the options." };
   if (ask.kind === "none") return { error: "This quotation already has one quantity per line." };
@@ -160,7 +160,9 @@ export function interpretQuantity(ask: QuantityAsk, text: string): { proposal: Q
     if (mentioned.length > 1) return { error: "That reply names more than one volume. Pick one." };
     let minQty = mentioned[0];
     if (minQty === undefined && /barato|cheap|cheaper|lowest price|menor pre[cç]o/.test(lowerText)) {
-      minQty = [...ask.options].sort((a, b) => a.unitPrice - b.unitPrice)[0]?.minQty;
+      const cheaper = cheaperSharedTier(ask, lines);
+      if ("error" in cheaper) return cheaper;
+      minQty = cheaper.minQty;
     }
     if (minQty === undefined && /menor volume|smaller|fewer|lowest qty|menos unidade/.test(lowerText)) {
       minQty = Math.min(...ask.options.map((o) => o.minQty));
@@ -174,17 +176,68 @@ export function interpretQuantity(ask: QuantityAsk, text: string): { proposal: Q
   }
 
   let bound: "lower" | "upper" | undefined;
-  if (/lower|menor faixa|smallest|mais baixa|baixo/.test(lowerText)) bound = "lower";
-  else if (/upper|maior faixa|largest|mais alta|alto/.test(lowerText)) bound = "upper";
+  if (/\blower\b|\bmenor faixa\b|\bsmallest\b|\bmais baixa\b|\bbaixo\b/.test(lowerText)) bound = "lower";
+  else if (/\bupper\b|\bmaior faixa\b|\blargest\b|\bmais alta\b|\balto\b/.test(lowerText)) bound = "upper";
   else if (/barato|cheap|cheaper|lowest price|menor pre[cç]o/.test(lowerText)) {
-    const sample = ask.sample[0];
-    if (!sample) return { error: "There is no line to price." };
-    if (net(sample.lower) === net(sample.upper)) return { error: "Those breakpoints have the same unit price. Pick lower or upper." };
-    bound = net(sample.lower) < net(sample.upper) ? "lower" : "upper";
+    const cheaper = cheaperPerLine(lines.length ? lines : sampleAsLines(ask));
+    if ("error" in cheaper) return cheaper;
+    bound = cheaper.bound;
   }
   if (!bound) return { error: "Say lower breakpoint or upper breakpoint." };
   const proposal = { kind: "per-line" as const, bound, reading: "" };
   return { proposal: { ...proposal, reading: readingFor(ask, proposal) } };
+}
+
+/** The sentence stored with a decision. The client's wording is never kept. */
+export function readingForProposal(ask: QuantityAsk, proposal: { kind: "order-tier"; minQty: number } | { kind: "per-line"; bound: "lower" | "upper" }): string {
+  return readingFor(ask, proposal);
+}
+
+function sampleAsLines(ask: Extract<QuantityAsk, { kind: "per-line" }>): QtyLine[] {
+  return ask.sample.map((s) => ({ sku: s.sku, tiers: [s.lower, s.upper] }));
+}
+
+function cheapest(options: { minQty: number; net: number }[]): { minQty: number } | { error: string } | { tie: true } {
+  if (!options.length) return { error: "There is no line to price." };
+  const ranked = [...options].sort((a, b) => a.net - b.net);
+  if (ranked.length > 1 && ranked[0]!.net === ranked[1]!.net) return { tie: true };
+  return { minQty: ranked[0]!.minQty };
+}
+
+/** One volume only when every shared line agrees which breakpoint has the lower net price. */
+function cheaperSharedTier(ask: Extract<QuantityAsk, { kind: "order-tier" }>, lines: QtyLine[]): { minQty: number } | { error: string } {
+  const multi = lines.filter((l) => l.tiers.length > 1);
+  const pool = multi.length ? multi : [{ sku: ask.exampleSku, tiers: ask.options }];
+  const votes = new Set<number>();
+  for (const line of pool) {
+    const priced = ask.options.map((o) => {
+      const tier = line.tiers.find((t) => t.minQty === o.minQty);
+      return { minQty: o.minQty, net: tier ? net(tier) : Number.POSITIVE_INFINITY };
+    });
+    const pick = cheapest(priced);
+    if ("error" in pick) return pick;
+    if ("tie" in pick) continue;
+    votes.add(pick.minQty);
+  }
+  if (votes.size === 1) return { minQty: [...votes][0]! };
+  if (votes.size === 0) return { minQty: [...ask.options].sort((a, b) => a.unitPrice - b.unitPrice)[0]!.minQty };
+  return { error: "The cheaper volume is not the same on every line. Pick one of the breakpoints." };
+}
+
+function cheaperPerLine(lines: QtyLine[]): { bound: "lower" | "upper" } | { error: string } {
+  const multi = lines.filter((l) => l.tiers.length > 1);
+  if (!multi.length) return { error: "There is no line to price." };
+  const votes = new Set<"lower" | "upper">();
+  for (const line of multi) {
+    const ordered = sorted(line.tiers);
+    const lower = ordered[0]!;
+    const upper = ordered[ordered.length - 1]!;
+    if (net(lower) === net(upper)) continue;
+    votes.add(net(lower) < net(upper) ? "lower" : "upper");
+  }
+  if (votes.size === 1) return { bound: [...votes][0]! };
+  if (votes.size === 0) return { error: "Those breakpoints have the same unit price. Pick lower or upper." };
+  return { error: "The cheaper breakpoint is not the same on every line. Pick lower or upper." };
 }
 
 export function decisionFromProposal(proposal: QuantityProposal, source: "option" | "text", confirmedAt: string): QuantityDecision {
@@ -198,15 +251,26 @@ export function tierForDecision(tiers: QtyTier[], ask: QuantityAsk, decision: Qu
   if (!only) throw new Error("line has no tier");
   if (ask.kind === "none" || ordered.length === 1) return only;
   if (!decision) throw new Error("quantity is not confirmed");
-  if (decision.kind === "order-tier") {
-    return tierAt(ordered, decision.minQty) ?? only;
+  if (ask.kind === "order-tier" && decision.kind === "order-tier") {
+    const hit = tierAt(ordered, decision.minQty);
+    if (!hit) throw new Error("confirmed quantity is not a breakpoint on this line");
+    return hit;
   }
-  return decision.bound === "lower" ? ordered[0]! : ordered[ordered.length - 1]!;
+  if (ask.kind === "per-line" && decision.kind === "per-line") {
+    return decision.bound === "lower" ? ordered[0]! : ordered[ordered.length - 1]!;
+  }
+  throw new Error("quantity decision does not match this quotation");
 }
 
-/** Every breakpoint the wording must still contain after a model rewrites the question. */
+/** Breakpoints the rewrite must still contain, as whole numbers, not as substrings of a larger one. */
 export function quantitiesInAsk(ask: QuantityAsk): number[] {
-  if (ask.kind === "order-tier") return ask.options.map((o) => o.minQty);
-  if (ask.kind === "per-line") return ask.sample.flatMap((s) => [s.lower.minQty, s.upper.minQty]);
+  if (ask.kind === "order-tier") return [...ask.options.map((o) => o.minQty), ...ask.exceptions.slice(0, 3).map((e) => e.minQty)];
+  if (ask.kind === "per-line" && ask.sample[0]) return [ask.sample[0].lower.minQty, ask.sample[0].upper.minQty];
   return [];
+}
+
+/** True when every quantity appears as its own number in the text. "5000" does not count as 500. */
+export function textKeepsQuantities(text: string, quantities: number[]): boolean {
+  const found = new Set(numbersIn(text));
+  return quantities.every((n) => found.has(n));
 }

@@ -176,7 +176,11 @@ A quotation can list the same SKU at two volumes, put volumes in the price heade
 - quotation_4 asks nothing about volume. Start negotiation still works after the usual match review.
 - Choosing an option saves it immediately. A written reply such as "vai pelo mais barato" returns a reading and is saved only after a second confirm. "surprise me" is rejected.
 - `POST /quotations/:id/start-negotiation` returns 400 until that confirm exists. The baseline uses the confirmed tier price. The Inngest run is not started before that, so no supplier turn sees an unconfirmed volume.
-- `POST /quotations/:id/quantity-voice` may rephrase the question with the brand model. A rephrase that drops a breakpoint is discarded and the code's question is kept. `MODEL_BRAND=fake` returns the code's question.
+- `POST /quotations/:id/quantity-voice` may rephrase the question with the brand model. A rephrase that drops a breakpoint is discarded and the code's question is kept. `5000` does not count as `500`. `MODEL_BRAND=fake` returns the code's question.
+- A stored reading is rebuilt by the server from the chosen breakpoint. A client cannot save "5,000" against a decision of 500.
+- A confirmed quantity that is not a breakpoint on a line does not fall back to the smaller tier. Start returns 400.
+- "vai pelo mais barato" uses the net price. When lines disagree on which breakpoint is cheaper, the reply is rejected.
+- The header fallback on upload waits at most 8 seconds. A timeout leaves the column unplaced and the upload still returns (ADR-028).
 - The quotation page shows the question, the options, the reading, and the recorded time. The confirmed decision is what the negotiation is opened with.
 - Tests cover the classifier, the cheaper-reply reading, the blocked start, and a confirmed start.
 

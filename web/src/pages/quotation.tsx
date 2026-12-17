@@ -245,6 +245,8 @@ export function QuotationPage() {
               Stays on its only breakpoint: {q.quantityAsk.exceptions.map((e) => `${e.sku} (${num(e.minQty)})`).join(", ")}
             </p>
           )}
+          {!q.quantityDecision && (
+          <>
           <div className="mt-3 flex flex-wrap items-end gap-2">
             <label className="block min-w-[240px] flex-1">
               <div className="mb-1 text-[12px] text-muted">Or describe the volume</div>
@@ -272,6 +274,8 @@ export function QuotationPage() {
                 Confirm this reading
               </Button>
             </div>
+          )}
+          </>
           )}
         </div>
       )}
