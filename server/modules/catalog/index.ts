@@ -8,6 +8,7 @@ import { products } from "./schema";
  * Every read is scoped to the brand using the app (ADR-002).
  */
 export type Product = typeof products.$inferSelect;
+export { match, normaliseSku, type MatchResult, type MatchStatus } from "./match";
 
 const mine = () => eq(products.brand, env.BRAND);
 
