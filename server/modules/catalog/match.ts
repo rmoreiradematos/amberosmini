@@ -11,7 +11,9 @@ import { env } from "../../env";
  * number; then colour and size narrow the candidates. It never guesses a
  * different style, and rows without a product name only ever match exactly.
  */
-export type MatchStatus = "exact" | "corrected" | "ambiguous" | "unmatched";
+/** Closed set for matcher outcomes; quotes schema CHECK uses the same labels (type-equal). */
+export const MATCH_STATUSES = ["exact", "corrected", "ambiguous", "unmatched"] as const;
+export type MatchStatus = (typeof MATCH_STATUSES)[number];
 export type MatchResult = { status: MatchStatus; sku?: string; candidates?: string[]; reason: string };
 export type MatchableProduct = { brand: string; sku: string; name: string | null };
 
