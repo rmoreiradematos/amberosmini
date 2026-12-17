@@ -29,6 +29,13 @@
       "when": 1797540123791,
       "tag": "0003_e50544ae_db_foreign_keys_and_check_const",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797540213382,
+      "tag": "0004_money_numeric",
+      "breakpoints": true
     }
   ]
 }
