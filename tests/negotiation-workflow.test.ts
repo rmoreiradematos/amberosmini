@@ -265,7 +265,9 @@ describe("negotiation capacity-change curveball", () => {
     expect(waitCalls[0]?.[0]).toBe("wait-capacity-change");
     expect(waitCalls[0]?.[1]).toMatchObject({
       event: "negotiation/capacity-changed",
-      if: expect.stringContaining(created.id),
+      // Must compare the *incoming* event to this run — not embed negotiationId
+      // as a self-true string that wakes every waiter (cross-talk).
+      if: "event.data.negotiationId == async.data.negotiationId",
     });
 
     const afterRound1 = await get(created.id);
