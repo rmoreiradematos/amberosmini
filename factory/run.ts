@@ -11,14 +11,17 @@
  *   bun run factory:rules    show what AmberCop has learned
  *   bun run factory:previews list the running previews (--stop-previews stops them all)
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { claudeCode, type Agent } from "./agent";
+import { bunCheck } from "./check";
 import { cursorAgent, withFallback } from "./cursor";
 import { Cop } from "./cop";
 import { githubCli } from "./github";
+import { parseBacklog } from "./backlog";
 import { localGit } from "./git";
+import type { Card } from "./board";
 import { finishReviewCards, processCard, type Check, type Deps, type Progress, type ProgressStore, type ReviewState } from "./pipeline";
 import { notionBoard } from "./notion";
 import { localRuntime, previewManager } from "./preview";
@@ -29,6 +32,7 @@ const Config = z.object({
   NOTION_DATABASE: z.string().min(1, "Set NOTION_DATABASE in .env: the database link or id"),
   NOTION_STATUS_PROPERTY: z.string().default("Status"),
   FACTORY_LIST_TODO: z.string().default("To Do"),
+  FACTORY_LIST_TRIAGE: z.string().default("Triage"),
   FACTORY_LIST_DOING: z.string().default("Doing"),
   FACTORY_LIST_REVIEW: z.string().default("Review"),
   FACTORY_LIST_BLOCKED: z.string().default("Blocked"),
@@ -105,11 +109,7 @@ function agentFor(spec: string): Agent {
 
 const coderAgent = agentFor(cfg.FACTORY_CODER_AGENT);
 
-const check: Check = async (dir) => {
-  const p = Bun.spawn(["bun", "run", "check"], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, MODEL_BRAND: "fake", MODEL_SUPPLIER: "fake", MODEL_PARSER: "fake", MODEL_ASSISTANT: "fake", INNGEST_DEV: "true" } });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  return { ok: code === 0, output: `${out}\n${err}` };
-};
+const check: Check = bunCheck;
 
 // Small JSON files in .factory/: what each card in Review already has, and where a paused card stopped.
 function jsonFile<T>(name: string, fallback: T) {
@@ -142,6 +142,31 @@ const progress: ProgressStore = {
 };
 const pausedFile = jsonFile<{ cardId?: string; resetsAt?: number }>("paused.json", {});
 
+/** One factory process at a time so two runs don't pick up cards in parallel. */
+function acquireFactoryLock() {
+  const lockFile = resolve(repo, ".factory", "factory.lock");
+  mkdirSync(dirname(lockFile), { recursive: true });
+  if (existsSync(lockFile)) {
+    try {
+      const { pid, startedAt } = JSON.parse(readFileSync(lockFile, "utf8")) as { pid: number; startedAt: string };
+      process.kill(pid, 0);
+      console.error(`Another factory is already running (pid ${pid}, started ${startedAt}). Stop it first or remove a stale ${lockFile}.`);
+      process.exit(1);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
+    }
+  }
+  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+  const release = () => {
+    try {
+      unlinkSync(lockFile);
+    } catch {}
+  };
+  process.on("exit", release);
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => (release(), process.exit(sig === "SIGINT" ? 130 : 143)));
+}
+acquireFactoryLock();
+
 const deps: Deps = {
   board: notionBoard({ token: cfg.NOTION_TOKEN, database: cfg.NOTION_DATABASE, statusProperty: cfg.NOTION_STATUS_PROPERTY }),
   agent: coderAgent,
@@ -162,6 +187,23 @@ const deps: Deps = {
   prs: cfg.FACTORY_OPEN_PR ? githubCli({ base: cfg.FACTORY_BASE_BRANCH, remote: cfg.FACTORY_REMOTE, gh: cfg.GH_BIN }) : undefined,
   log: (m) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`),
 };
+
+/** When To Do is empty, promote the first Triage card that matches the next BACKLOG section (in file order). */
+async function promoteNextFromTriage(): Promise<Card | undefined> {
+  const backlog = parseBacklog(readFileSync(resolve(repo, "docs/BACKLOG.md"), "utf8"));
+  const triage = await deps.board.cards(cfg.FACTORY_LIST_TRIAGE);
+  const byTitle = new Map(triage.map((c) => [c.name, c]));
+  for (const item of backlog) {
+    const card = byTitle.get(item.title);
+    if (card) {
+      await deps.board.move(card.id, deps.lists.todo);
+      await deps.board.comment(card.id, "📋 Promoted from Triage by backlog order (`docs/BACKLOG.md`).");
+      deps.log?.(`Promoted “${card.name}” from ${cfg.FACTORY_LIST_TRIAGE} to ${deps.lists.todo}.`);
+      return card;
+    }
+  }
+  return undefined;
+}
 
 /** Waits for the usage limit to reset: until the time Claude gave, or FACTORY_LIMIT_RETRY_MINUTES. */
 async function waitForReset(resetsAt?: number) {
@@ -200,6 +242,16 @@ async function tick(): Promise<number> {
     if ((await processCard(card, deps)) === "paused") {
       pausedFile.write({ cardId: card.id, resetsAt: progress.get(card.id)?.pausedUntil });
       return 0; // nothing else runs until the limit resets
+    }
+  }
+  if (cards.length === 0 && !paused.cardId) {
+    const promoted = await promoteNextFromTriage();
+    if (promoted) {
+      if ((await processCard(promoted, deps)) === "paused") {
+        pausedFile.write({ cardId: promoted.id, resetsAt: progress.get(promoted.id)?.pausedUntil });
+        return 0;
+      }
+      return 1;
     }
   }
   return cards.length;

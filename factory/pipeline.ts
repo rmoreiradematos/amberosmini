@@ -1,6 +1,7 @@
 import { CODER_TOOLS, REVIEWER_TOOLS, type Agent } from "./agent";
 import { signatureOfCheck, type Cop } from "./cop";
 import type { Git } from "./git";
+import { MIGRATIONS } from "./migrations";
 import type { Board, Card } from "./board";
 import type { PullRequests } from "./github";
 import type { PreviewManager } from "./preview";
@@ -48,6 +49,7 @@ const CODER_SYSTEM = `You are an engineer in a software factory. A card on the t
 - Never edit or delete an existing test to make it pass. If one is wrong, stop and say why.
 - Change only what the card asks for.
 - Don't leave scratch, debug or temporary files behind; delete anything you created only to investigate.
+- Never add or change files under drizzle/: migrations are generated when the card is merged (\`bun run factory:merge\`), so two cards never claim the same migration number. Change the Drizzle schema only. If your tests need the new tables, \`bunx drizzle-kit generate\` may run locally, but the factory reverts everything under drizzle/ before it commits.
 - Run \`bun run check\` before you finish. Don't commit; the factory commits.
 - End with a short summary: what you changed, how you tested it, anything left open.`;
 
@@ -56,7 +58,8 @@ Look at \`git diff\` (staged and unstaged) and the card. Answer with JSON only, 
 {"approve": boolean, "findings": [{"severity": "blocking" | "nit", "category": string, "file": string, "message": string}]}
 Use category from: rewrote-test, missing-test, boundary-violation, type-safety, scope-creep, missing-migration, destructive-migration, bug, naming, other.
 Blocking means it must be fixed before a person reviews it: a bug, a missing test for new behaviour, an existing test weakened, a module boundary crossed, a stray scratch or debug file.
-The factory already ran \`bun run check\` (typecheck and every test) and it passed. Don't block because you couldn't run tests yourself; judge the code. Notes that don't need a change are nits.`;
+The factory already ran \`bun run check\` (typecheck and every test) and it passed. Don't block because you couldn't run tests yourself; judge the code. Notes that don't need a change are nits.
+Card branches carry no migrations: files under drizzle/ are generated when the card is merged, so a schema change without one is expected, not a missing-migration.`;
 
 const slug = (s: string) =>
   s
@@ -84,6 +87,9 @@ export function parseReview(text: string): { approve: boolean; findings: Finding
     return { approve: false, findings: [{ severity: "blocking", category: "other", message: `Reviewer didn't return JSON: ${text.slice(0, 300)}` }] };
   }
 }
+
+const revertedNote = (files: string[]) =>
+  `↩️ **Migrations reverted**: card branches don't carry files under drizzle/; the migration is generated when the card is merged. Reverted:\n${files.map((f) => `- ${f}`).join("\n")}`;
 
 /** Tests that existed on the base branch and were changed: the factory reports them even if the reviewer misses it. */
 export function changedExistingTests(changed: string[], added: Set<string>) {
@@ -118,6 +124,8 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
   log(`${resuming ? "↻" : "→"} ${card.name} (${branch})`);
 
   let attemptDir: string | undefined;
+  /** Nothing under drizzle/ reaches the card's branch; whatever the coder left there is reverted and said on the card. */
+  let revertMigrations: (() => Promise<string[]>) | undefined;
   try {
     // A card starting over builds on the latest base; a resumed one keeps its worktree as it was.
     const dir = await d.git.worktree(branch, { fresh: !resuming });
@@ -133,6 +141,11 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
         throw new UsageLimitError(run.limited.resetsAt);
       }
       return run;
+    };
+    revertMigrations = async () => {
+      const files = await d.git.revert(dir, `${MIGRATIONS}/`);
+      if (files.length) await d.board.comment(card.id, `${revertedNote(files)}\n\nMerge with \`bun run factory:merge ${branch}\`.`);
+      return files;
     };
     const coder = (prompt: string, resume?: string) => call({ cwd: dir, prompt, system: [CODER_SYSTEM, rules].filter(Boolean).join("\n\n"), tools: CODER_TOOLS, model: d.models.coder, maxTurns: 60, resume }, d.coderAgent ?? d.agent);
 
@@ -185,7 +198,8 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
       finish("review");
     }
 
-    // 4. Commit on the card's branch.
+    // 4. Commit on the card's branch, without migrations: they are generated when it is merged.
+    const reverted = await revertMigrations();
     const { changed, added } = await d.git.changes(dir);
     if (!did("commit")) {
       if (!changed.length) throw new Error("The coder finished without changing any file.");
@@ -211,6 +225,7 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
         const check = await d.check(dir);
         if (!check.ok) throw new Error(`Checks fail after the security fixes:\n${check.output.slice(-1500)}`);
         p.cost! += security.costUsd;
+        reverted.push(...(await revertMigrations()).filter((f) => !reverted.includes(f)));
         p.sha = await d.git.commitAll(dir, `Security review fixes\n\nCard: ${card.url}`).catch((e: Error) => {
           if (/nothing to commit/.test(e.message)) return p.sha!;
           throw e;
@@ -233,7 +248,7 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
       const pv = await d.preview.start({ id: card.id, name: card.name }, branch, dir);
       if (pv.evicted) await d.board.comment(pv.evicted.cardId, `⏹ Preview stopped to free a slot for “${card.name}”. Move this card out of Review and back to get it again.`);
       previewLine = pv.preview
-        ? `🔍 **Preview** ${pv.preview.url} · API :${pv.preview.ports.api} · Inngest ${`http://localhost:${pv.preview.ports.inngest}`} · its own database (${pv.preview.db}). It stops when the card leaves Review.`
+        ? `🔍 **Preview** ${pv.preview.url} · API :${pv.preview.ports.api} · Inngest ${`http://localhost:${pv.preview.ports.inngest}`} · its own database (${pv.preview.db})${pv.preview.migrations?.length ? `, migrated and seeded like main, then the card's schema change applied on that data (${pv.preview.migrations.join(", ")})` : ""}. It stops when the card leaves Review.`
         : `⚠️ **Preview** didn't start: ${pv.error}`;
     }
     const nits = p.reviewNits ?? [];
@@ -245,8 +260,9 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
       `**Reviewer** approved${nits.length ? ` with ${nits.length} nit${nits.length === 1 ? "" : "s"}:\n${nits.map((n) => `- ${n}`).join("\n")}` : "."}`,
       securityLine,
       touchedTests.length ? `⚠️ **Existing tests changed** (check these first):\n${touchedTests.map((f) => `- ${f}`).join("\n")}` : "",
+      reverted.length ? revertedNote(reverted) : "",
       `**Files**\n\`\`\`\n${stat}\n\`\`\``,
-      `Review: \`git diff main...${branch}\` · Merge: \`git merge ${branch}\` · Cost: $${p.cost!.toFixed(2)}`,
+      `Review: \`git diff main...${branch}\` · Merge: \`bun run factory:merge ${branch}\` (rebases on main, generates the migration, runs the checks) · Cost: $${p.cost!.toFixed(2)}`,
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -285,6 +301,7 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
     // Keep the attempt: commit whatever the agents wrote, so a retry continues from it instead of throwing it away.
     if (attemptDir) {
       try {
+        await revertMigrations?.();
         if ((await d.git.changes(attemptDir)).changed.length) await d.git.commitAll(attemptDir, `WIP (blocked): ${card.name}\n\n${message.split("\n")[0]!.slice(0, 200)}\n\nCard: ${card.url}`);
       } catch {}
     }

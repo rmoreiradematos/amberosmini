@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Agent, AgentRequest } from "../factory/agent";
@@ -443,7 +443,65 @@ describe("cards start from the latest base", () => {
 
     const kept = await git.worktree("card/b-done", { fresh: true });
     expect(await sh(kept, "git", "log", "-1", "--format=%s")).toBe("b"); // its commit is not thrown away
+    expect(existsSync(join(kept, "merged.ts"))).toBe(true);
+    expect(existsSync(join(kept, "b.ts"))).toBe(true);
+    expect(await sh(kept, "git", "merge-base", "HEAD", "origin/main")).toBe(await sh(kept, "git", "rev-parse", "origin/main"));
     expect((await git.changes(kept)).changed).toEqual(["b.ts"]); // compared with where it forked, not with the newer main
+  });
+
+  test("a branch with commits that is behind origin/main is rebased onto it on a fresh worktree", async () => {
+    const remote = join(r.dir, "..", "origin.git");
+    await sh(r.dir, "git", "init", "-q", "--bare", remote);
+    await sh(r.dir, "git", "remote", "add", "origin", remote);
+    await sh(r.dir, "git", "push", "-q", "origin", "main");
+    await sh(r.dir, "git", "fetch", "-q", "origin");
+    const git = localGit(r.dir, { base: "origin/main", remote: "origin", worktrees: r.worktrees });
+
+    const dir = await git.worktree("card/rebase-me");
+    writeFileSync(join(dir, "mine.ts"), "export const mine = 1;\n");
+    await git.commitAll(dir, "card work");
+
+    const other = join(r.dir, "..", "other-rebase");
+    await sh(r.dir, "git", "clone", "-q", "-b", "main", remote, other);
+    writeFileSync(join(other, "merged.ts"), "export const merged = true;\n");
+    await sh(other, "git", "add", "-A");
+    await sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "merged PR");
+    await sh(other, "git", "push", "-q", "origin", "main");
+
+    const again = await git.worktree("card/rebase-me", { fresh: true });
+    expect(existsSync(join(again, "merged.ts"))).toBe(true);
+    expect(existsSync(join(again, "mine.ts"))).toBe(true);
+    expect(await sh(again, "git", "merge-base", "HEAD", "origin/main")).toBe(await sh(again, "git", "rev-parse", "origin/main"));
+  });
+
+  test("a rebase conflict aborts and throws with conflicted file names; the card commit remains", async () => {
+    const remote = join(r.dir, "..", "origin-conflict.git");
+    await sh(r.dir, "git", "init", "-q", "--bare", remote);
+    await sh(r.dir, "git", "remote", "add", "origin", remote);
+    writeFileSync(join(r.dir, "shared.ts"), "export const v = 1;\n");
+    await sh(r.dir, "git", "add", "-A");
+    await sh(r.dir, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "shared");
+    await sh(r.dir, "git", "push", "-q", "origin", "main");
+    await sh(r.dir, "git", "fetch", "-q", "origin");
+    const git = localGit(r.dir, { base: "origin/main", remote: "origin", worktrees: r.worktrees });
+
+    const dir = await git.worktree("card/conflict");
+    writeFileSync(join(dir, "shared.ts"), "export const v = 2;\n");
+    await git.commitAll(dir, "card edit");
+
+    const other = join(r.dir, "..", "other-conflict");
+    await sh(r.dir, "git", "clone", "-q", "-b", "main", remote, other);
+    writeFileSync(join(other, "shared.ts"), "export const v = 99;\n");
+    await sh(other, "git", "add", "-A");
+    await sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "main edit");
+    await sh(other, "git", "push", "-q", "origin", "main");
+
+    await expect(git.worktree("card/conflict", { fresh: true })).rejects.toThrow(/Rebase onto origin\/main conflicted:.*shared\.ts/);
+    const wt = join(r.worktrees, "card-conflict");
+    expect((await sh(r.dir, "git", "rev-list", "--count", "origin/main..card/conflict"))).toBe("1");
+    const status = await sh(wt, "git", "status", "--porcelain");
+    expect(status).not.toContain("rebase");
+    expect(readFileSync(join(wt, "shared.ts"), "utf8")).toBe("export const v = 2;\n");
   });
 });
 
@@ -464,5 +522,207 @@ describe("blocked cards", () => {
     // The WIP commit is kept (the branch has commits of its own), so the earlier files are still there.
     expect(existsSync(join(r.worktrees, branchFor(card(1)).replace(/[^a-z0-9-]+/gi, "-"), "feature-1.ts"))).toBe(true);
     expect(m.has("c1")).toBe(false);
+  });
+});
+
+describe("migrations are generated at merge time, not on card branches", () => {
+  const commit = (dir: string, msg: string) => sh(dir, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg);
+  // Two tables far enough apart that two cards can each change one without a git conflict.
+  const SCHEMA = [
+    `import { pgTable, serial, text } from "drizzle-orm/pg-core";`,
+    `export const items = pgTable("items", { id: serial().primaryKey(), name: text() });`,
+    "",
+    "// Orders",
+    "",
+    `export const orders = pgTable("orders", { id: serial().primaryKey(), note: text() });`,
+    "",
+  ].join("\n");
+  const addColumn = (dir: string, col: string, after = "name: text()") => {
+    const file = join(dir, "schema.ts");
+    writeFileSync(file, readFileSync(file, "utf8").replace(after, `${after}, ${col}: text()`));
+  };
+  const sqlFiles = (dir: string) => readdirSync(join(dir, "drizzle")).filter((f) => f.endsWith(".sql")).sort();
+
+  /** Turns the test repo into a tiny Drizzle project: one schema, its first migration on main, the real drizzle-kit. */
+  async function drizzleRepo() {
+    const { generateMigration } = await import("../factory/migrations");
+    writeFileSync(join(r.dir, ".gitignore"), "node_modules\n");
+    symlinkSync(join(import.meta.dir, "..", "node_modules"), join(r.dir, "node_modules"), "dir");
+    writeFileSync(join(r.dir, "drizzle.config.ts"), `export default { dialect: "postgresql", schema: "./schema.ts", out: "./drizzle" };\n`);
+    writeFileSync(join(r.dir, "schema.ts"), SCHEMA);
+    await generateMigration(r.dir, { name: "init" });
+    await sh(r.dir, "git", "add", "-A");
+    await commit(r.dir, "schema");
+    return localGit(r.dir, { base: "main", worktrees: r.worktrees });
+  }
+
+  test("when a card is blocked, drizzle/ files the coder left are reverted before the WIP commit", async () => {
+    const block = JSON.stringify({ approve: false, findings: [{ severity: "blocking", category: "missing-test", message: "Add a test." }] });
+    const agent = scripted([block, block], (req) => {
+      mkdirSync(join(req.cwd, "drizzle"), { recursive: true });
+      writeFileSync(join(req.cwd, "drizzle/0001_x.sql"), "ALTER TABLE items ADD COLUMN color text;\n");
+    });
+    const { d, where, comments } = deps({ agent });
+    expect(await processCard(card(1), d)).toBe("blocked");
+    expect(where.get("c1")).toBe("Blocked");
+    const branch = branchFor(card(1));
+    const paths = (await sh(r.dir, "git", "diff", "--name-only", `main...${branch}`)).split("\n").filter(Boolean);
+    expect(paths.some((p) => p.startsWith("drizzle/"))).toBe(false);
+    expect(comments.c1!.join("\n")).toMatch(/Migrations reverted|drizzle\/0001_x\.sql/);
+  });
+
+  test("the coder prompt says so, and files the coder wrote under drizzle/ are reverted and reported on the card", async () => {
+    mkdirSync(join(r.dir, "drizzle/meta"), { recursive: true });
+    writeFileSync(join(r.dir, "drizzle/meta/_journal.json"), `{"entries":[]}\n`);
+    await sh(r.dir, "git", "add", "-A");
+    await commit(r.dir, "journal");
+    const agent = scripted([approve], (req) => {
+      writeFileSync(join(req.cwd, "drizzle/0001_mine.sql"), "ALTER TABLE items ADD COLUMN color text;\n");
+      writeFileSync(join(req.cwd, "drizzle/meta/_journal.json"), `{"entries":[{"tag":"0001_mine"}]}\n`);
+    });
+    const { d, comments } = deps({ agent });
+    expect(await processCard(card(1), d)).toBe("review");
+    const coder = agent.calls.find((c) => !c.system.startsWith("You review"))!;
+    expect(coder.system).toContain("Never add or change files under drizzle/");
+    const branch = branchFor(card(1));
+    expect((await sh(r.dir, "git", "diff", "--name-only", `main...${branch}`)).split("\n")).toEqual(["feature-1.ts"]);
+    const said = comments.c1!.join("\n");
+    expect(said).toContain("drizzle/0001_mine.sql");
+    expect(said).toContain("drizzle/meta/_journal.json");
+    expect(said).toContain(`bun run factory:merge ${branch}`);
+  });
+
+  test("two cards that both change the schema merge one after the other, each with its own migration", async () => {
+    const { mergeCard } = await import("../factory/merge");
+    const git = await drizzleRepo();
+    // Both branches start from the same main. B even carries the 0001 migration it generated on its own branch.
+    const a = await git.worktree("card/a-color");
+    addColumn(a, "color");
+    await git.commitAll(a, "color");
+    const b = await git.worktree("card/b-size");
+    addColumn(b, "size", "note: text()");
+    const { generateMigration } = await import("../factory/migrations");
+    await generateMigration(b, { name: "b_on_its_branch" });
+    await git.commitAll(b, "size");
+
+    const checked: string[][] = [];
+    const check = async (dir: string) => (checked.push(sqlFiles(dir)), { ok: true, output: "" });
+    const first = await mergeCard("card/a-color", { repo: r.dir, base: "main", git, check });
+    const second = await mergeCard("card/b-size", { repo: r.dir, base: "main", git, check });
+
+    expect(first.migrations).toEqual(["drizzle/0001_a_color.sql"]);
+    expect(second.migrations).toEqual(["drizzle/0002_b_size.sql"]);
+    expect(second.dropped).toContain("drizzle/0001_b_on_its_branch.sql");
+    expect(sqlFiles(r.dir)).toEqual(["0000_init.sql", "0001_a_color.sql", "0002_b_size.sql"]);
+    const journal = JSON.parse(readFileSync(join(r.dir, "drizzle/meta/_journal.json"), "utf8")) as { entries: { tag: string }[] };
+    expect(journal.entries.map((e) => e.tag)).toEqual(["0000_init", "0001_a_color", "0002_b_size"]);
+    const second_sql = readFileSync(join(r.dir, "drizzle/0002_b_size.sql"), "utf8");
+    expect(second_sql).toContain(`"size"`);
+    expect(second_sql).not.toContain(`"color"`);
+    const schema = readFileSync(join(r.dir, "schema.ts"), "utf8");
+    expect(schema).toContain("name: text(), color: text()");
+    expect(schema).toContain("note: text(), size: text()");
+    // The checks ran on the rebased branch with its migration in place, before main moved.
+    expect(checked).toEqual([
+      ["0000_init.sql", "0001_a_color.sql"],
+      ["0000_init.sql", "0001_a_color.sql", "0002_b_size.sql"],
+    ]);
+    expect(await sh(r.dir, "git", "log", "-1", "--format=%s", "main")).toBe("Merge card/b-size");
+    expect(await sh(r.dir, "git", "status", "--porcelain")).toBe("");
+  }, 60_000);
+
+  test("a failing check stops the merge and leaves main as it was", async () => {
+    const { mergeCard } = await import("../factory/merge");
+    const git = await drizzleRepo();
+    const a = await git.worktree("card/a-color");
+    addColumn(a, "color");
+    await git.commitAll(a, "color");
+    const before = await sh(r.dir, "git", "rev-parse", "main");
+    const check = async () => ({ ok: false, output: "(fail) totals" });
+    await expect(mergeCard("card/a-color", { repo: r.dir, base: "main", git, check })).rejects.toThrow("(fail) totals");
+    expect(await sh(r.dir, "git", "rev-parse", "main")).toBe(before);
+    expect(sqlFiles(a)).toEqual(["0000_init.sql"]);
+  }, 60_000);
+
+  test("checks see the card's pending migration without leaving it in the worktree", async () => {
+    const { withPendingMigration } = await import("../factory/migrations");
+    const git = await drizzleRepo();
+    const a = await git.worktree("card/a-color");
+    addColumn(a, "color");
+    const seen = await withPendingMigration(a, async () => sqlFiles(a));
+    expect(seen).toHaveLength(2);
+    expect(sqlFiles(a)).toEqual(["0000_init.sql"]);
+    expect(await sh(a, "git", "status", "--porcelain", "--", "drizzle")).toBe("");
+  }, 60_000);
+
+  test("the preview applies the card's schema change on top of main's migrated and seeded database", async () => {
+    const { pendingMigration } = await import("../factory/migrations");
+    const { PGlite } = await import("@electric-sql/pglite");
+    const { drizzle } = await import("drizzle-orm/pglite");
+    const { migrate } = await import("drizzle-orm/pglite/migrator");
+    const git = await drizzleRepo();
+    // Main's database, with data in it.
+    const pg = new PGlite();
+    await migrate(drizzle(pg), { migrationsFolder: join(r.dir, "drizzle") });
+    await pg.exec(`INSERT INTO items (name) VALUES ('existing')`);
+    // The card changes the schema and, as every card branch, carries no migration.
+    const a = await git.worktree("card/a-color");
+    addColumn(a, "color");
+    await git.commitAll(a, "color");
+
+    const pending = await pendingMigration(a);
+    expect(pending.files).toHaveLength(1);
+    await migrate(drizzle(pg), { migrationsFolder: pending.folder });
+    pending.dispose();
+    expect((await pg.query(`SELECT name, color FROM items`)).rows).toEqual([{ name: "existing", color: null }]);
+    expect(existsSync(pending.folder)).toBe(false);
+    expect(sqlFiles(a)).toEqual(["0000_init.sql"]);
+  }, 60_000);
+
+  test("the preview manager applies the pending change after seeding, and the report says which", async () => {
+    const { previewManager } = await import("../factory/preview");
+    const steps: string[] = [];
+    let pid = 0;
+    const preview = previewManager({
+      stateFile: join(mkdtempSync(join(tmpdir(), "pv-")), "p.json"),
+      slots: 1,
+      runtime: {
+        createDb: async (n) => (steps.push("createDb"), n),
+        dropDb: async () => {},
+        seed: async () => void steps.push("seed"),
+        applyPending: async () => (steps.push("applyPending"), ["0001_pending.sql"]),
+        launch: () => (steps.push("launch"), ++pid),
+        waitFor: async () => true,
+        alive: () => true,
+        kill: () => {},
+      },
+    });
+    const { d, comments } = deps({ agent: scripted([approve]), preview });
+    expect(await processCard(card(1), d)).toBe("review");
+    expect(steps.slice(0, 4)).toEqual(["createDb", "seed", "applyPending", "launch"]);
+    expect(comments.c1!.join("\n")).toContain("0001_pending.sql");
+  });
+
+  test("a schema change that fails against main's data means no preview, and the card says why", async () => {
+    const { previewManager } = await import("../factory/preview");
+    const preview = previewManager({
+      stateFile: join(mkdtempSync(join(tmpdir(), "pv-")), "p.json"),
+      slots: 1,
+      runtime: {
+        createDb: async (n) => n,
+        dropDb: async () => {},
+        seed: async () => {},
+        applyPending: async () => {
+          throw new Error(`column "color" contains null values`);
+        },
+        launch: () => 1,
+        waitFor: async () => true,
+        alive: () => true,
+        kill: () => {},
+      },
+    });
+    const { d, comments } = deps({ agent: scripted([approve]), preview });
+    expect(await processCard(card(1), d)).toBe("review");
+    expect(comments.c1!.join("\n")).toContain(`Preview** didn't start: The card's schema change failed on main's data: column "color" contains null values`);
   });
 });

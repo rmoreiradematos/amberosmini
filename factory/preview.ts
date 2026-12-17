@@ -1,7 +1,10 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+import { pendingMigration } from "./migrations";
 
 /**
  * Preview environments: every card that reaches Review gets the whole app
@@ -13,7 +16,11 @@ import postgres from "postgres";
  * named after the branch. Previews outlive the factory process; the registry
  * in .factory/previews.json is how the next run finds and stops them.
  */
-export type Preview = { cardId: string; cardName: string; branch: string; slot: number; db: string; pids: number[]; ports: Ports; url: string; startedAt: string };
+export type Preview = {
+  cardId: string; cardName: string; branch: string; slot: number; db: string; pids: number[]; ports: Ports; url: string; startedAt: string;
+  /** The card's pending migration, applied on top of main's migrated and seeded database. */
+  migrations?: string[];
+};
 export type Ports = { web: number; api: number; inngest: number };
 
 export const portsFor = (slot: number): Ports => ({ web: 5173 + 10 * slot, api: 3000 + 10 * slot, inngest: 8288 + 10 * slot });
@@ -24,6 +31,12 @@ export type PreviewRuntime = {
   createDb(name: string): Promise<string>; // returns the DATABASE_URL
   dropDb(name: string): Promise<void>;
   seed(dir: string, env: Record<string, string>): Promise<void>;
+  /**
+   * Applies the card's pending schema change (its branch carries no migration)
+   * to the database that `seed` migrated and filled from main, so the migration
+   * meets existing data. Returns the migration files it applied.
+   */
+  applyPending?(dir: string, env: Record<string, string>): Promise<string[]>;
   launch(dir: string, name: string, cmd: string[], env: Record<string, string>): number; // returns a pid
   waitFor(url: string, timeoutMs: number): Promise<boolean>;
   alive(pid: number): boolean;
@@ -80,13 +93,18 @@ export function previewManager(opts: { stateFile: string; slots: number; runtime
           INNGEST_DEVSERVER_URL: `http://localhost:${ports.inngest}`,
         };
         await rt.seed(dir, env);
+        const migrations = rt.applyPending
+          ? await rt.applyPending(dir, env).catch((e: Error) => {
+              throw new Error(`The card's schema change failed on main's data: ${e.message}`);
+            })
+          : [];
         pids.push(rt.launch(dir, "api", ["bun", "server/index.ts"], env));
         pids.push(
           rt.launch(dir, "inngest", ["bunx", "inngest-cli", "dev", "--no-discovery", "-u", `http://localhost:${ports.api}/api/inngest`, "--port", String(ports.inngest), "--connect-gateway-port", String(ports.inngest + 1), "--connect-gateway-grpc-port", String(50052 + 10 * slot), "--connect-executor-grpc-port", String(50053 + 10 * slot)], env),
         );
         pids.push(rt.launch(dir, "web", ["bunx", "vite", "--config", "web/vite.config.ts", "--strictPort"], env));
         const url = `http://localhost:${ports.web}`;
-        const preview: Preview = { cardId: card.id, cardName: card.name, branch, slot, db, pids, ports, url, startedAt: new Date().toISOString() };
+        const preview: Preview = { cardId: card.id, cardName: card.name, branch, slot, db, pids, ports, url, startedAt: new Date().toISOString(), ...(migrations.length ? { migrations } : {}) };
         save([...load(), preview]);
         const up = (await rt.waitFor(`http://localhost:${ports.api}/api/health`, 60_000)) && (await rt.waitFor(url, 30_000));
         if (!up) {
@@ -152,6 +170,22 @@ export function localRuntime(opts: { databaseUrl: string; logDir: string }): Pre
     async seed(dir, env) {
       const p = Bun.spawn(["bun", "scripts/seed-catalog.ts"], { cwd: dir, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
       if ((await p.exited) !== 0) throw new Error(`Seeding the preview database failed: ${(await new Response(p.stderr).text()).slice(-800)}`);
+    },
+    async applyPending(dir, env) {
+      // The branch has main's migrations only (card branches carry none), so `seed` migrated the database like main.
+      const pending = await pendingMigration(dir);
+      try {
+        if (!pending.files.length) return [];
+        const sql = postgres(env.DATABASE_URL!, { max: 1, onnotice: () => {} });
+        try {
+          await migrate(drizzle(sql), { migrationsFolder: pending.folder });
+        } finally {
+          await sql.end();
+        }
+        return pending.files;
+      } finally {
+        pending.dispose();
+      }
     },
     launch(dir, name, cmd, env) {
       const slot = Number(env.API_PORT) / 10 - 300;

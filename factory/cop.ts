@@ -18,7 +18,7 @@ const RULE_TEXT: Record<string, string> = {
   "boundary-violation": "Modules talk through each other's index.ts only; never import another module's schema or internals.",
   "type-safety": "No `any`, no non-null assertions on data from outside the function, no casts to silence the compiler.",
   "scope-creep": "Change only what the card asks for. Note anything else you noticed in your summary instead of doing it.",
-  "missing-migration": "When you change a Drizzle schema, generate the migration with `bunx drizzle-kit generate` in the same change.",
+  "missing-migration": "When you change a Drizzle schema, run `bunx drizzle-kit generate` so the tests see it; the factory reverts drizzle/ before committing and generates the real migration at merge.",
   "destructive-migration":
     "Migrations never drop, rename or retype a table or column, or make a column NOT NULL without a default: expand first, migrate data, contract in a later card. Only when the card asks for a destructive change, add `-- destructive: <reason>` to the migration.",
   "typecheck": "Run `bun run typecheck` before you finish and fix every error.",
