@@ -1,5 +1,7 @@
 /**
- * Quotes: uploaded supplier quotations, from XLSX bytes to a raw grid
- * (and, in later cards, to a parsed quote ready for review).
+ * Quotes: uploaded supplier quotations, from XLSX bytes to a raw grid (readWorkbook)
+ * and from the grid to lines, price tiers, terms and issues (parseQuotation).
  */
 export { readWorkbook, type Cell, type Sheet } from "./workbook";
+export { parseQuotation, type Issue, type IssueKind, type ParsedQuote, type QuoteLine, type Terms, type Tier } from "./parse";
+export type { ColumnField } from "./dictionary";
