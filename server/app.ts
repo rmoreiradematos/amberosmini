@@ -8,11 +8,17 @@ import { inngest } from "./inngest/client";
 import { functions } from "./inngest/functions";
 import * as assistant from "./modules/assistant";
 import * as catalog from "./modules/catalog";
+import * as negotiation from "./modules/negotiation";
 import * as quotes from "./modules/quotes";
 import * as suppliers from "./modules/suppliers";
 import { parseCsv, tablePdf } from "./platform/pdf";
 
 const moduleParam = (raw: string | undefined) => (raw && (assistant.navigate.MODULES as readonly string[]).includes(raw) ? (raw as assistant.navigate.Module) : undefined);
+
+/** Attach parsed guidance weights so the review UI can show how the note is scored. */
+function quotationWithGuidance(q: quotes.Quotation) {
+  return { ...q, guidance: negotiation.parseGuidance(q.guidanceNote) };
+}
 
 /** The HTTP surface. Modules hold the logic; routes only validate input and shape output. */
 export function createApp() {
@@ -51,11 +57,11 @@ export function createApp() {
     .get("/quotations/:id", async (c) => {
       const q = await quotes.get(c.req.param("id"));
       if (!q) return c.json({ error: "quotation not found" }, 404);
-      return c.json(q);
+      return c.json(quotationWithGuidance(q));
     })
     .patch("/quotations/:id", zValidator("json", z.object({ guidanceNote: z.string().max(4000) })), async (c) => {
       try {
-        return c.json(await quotes.updateGuidance(c.req.param("id"), c.req.valid("json").guidanceNote));
+        return c.json(quotationWithGuidance(await quotes.updateGuidance(c.req.param("id"), c.req.valid("json").guidanceNote)));
       } catch (err) {
         const status = (err as { status?: number }).status;
         if (status === 404) return c.json({ error: "quotation not found" }, 404);
@@ -64,7 +70,7 @@ export function createApp() {
     })
     .post("/quotations/:id/lines/:lineId/resolve", zValidator("json", z.object({ sku: z.string().min(1) })), async (c) => {
       try {
-        return c.json(await quotes.resolveLine(c.req.param("id"), c.req.param("lineId"), c.req.valid("json").sku));
+        return c.json(quotationWithGuidance(await quotes.resolveLine(c.req.param("id"), c.req.param("lineId"), c.req.valid("json").sku)));
       } catch (err) {
         const status = (err as { status?: number }).status;
         if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
@@ -73,7 +79,7 @@ export function createApp() {
     })
     .post("/quotations/:id/lines/:lineId/exclude", async (c) => {
       try {
-        return c.json(await quotes.excludeLine(c.req.param("id"), c.req.param("lineId")));
+        return c.json(quotationWithGuidance(await quotes.excludeLine(c.req.param("id"), c.req.param("lineId"))));
       } catch (err) {
         const status = (err as { status?: number }).status;
         if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);

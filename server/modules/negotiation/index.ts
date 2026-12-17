@@ -1,7 +1,8 @@
 /**
- * Negotiation module (stage 4, personas + brand agent card).
+ * Negotiation module (stage 4–5).
  * Agents propose structured offers; floor and concessions are enforced in code.
- * Persistence and the Inngest workflow land in the next card.
+ * Scoring and the recommendation explanation are deterministic + brand prose
+ * (ADR-005). Persistence and the Inngest workflow land in a later card.
  */
 export { OfferSchema, OfferLineSchema, InstalmentSchema, parseOffer, type Offer, type OfferLine, type BaselineLine } from "./offer";
 export {
@@ -22,6 +23,28 @@ export {
   runSupplierTurn,
   runBrandTurn,
   negotiate,
+  explainRecommendation,
+  explainInstructions,
+  recommendationExplainPrompt,
   type NegotiateResult,
   type OfferToolResult,
 } from "./agents";
+export {
+  parseGuidance,
+  DEFAULT_WEIGHTS,
+  type ScoreCriterion,
+  type ScoreWeights,
+  type GuidanceConstraints,
+  type ParsedGuidance,
+} from "./guidance";
+export {
+  recommend,
+  landedCostPerUnit,
+  paymentCashImpact,
+  type ScoreCandidate,
+  type OfferMetrics,
+  type OfferScore,
+  type AwardShare,
+  type Recommendation,
+  type NormalizedScores,
+} from "./score";
