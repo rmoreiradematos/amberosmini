@@ -22,7 +22,7 @@ const { fold, words } = guard;
 
 type Page = { title: string; subtitle: string; url: string; module: Module; keys: string };
 const PAGES: Page[] = [
-  { title: "New quotation", subtitle: "Upload a supplier quotation (XLSX)", url: "/", module: "Quotations", keys: "new quotation quote upload xlsx spreadsheet planilha cotacao orcamento enviar subir start begin" },
+  { title: "Quotations", subtitle: "Upload and review supplier quotations", url: "/", module: "Quotations", keys: "new quotation quotations quote upload xlsx spreadsheet planilha cotacao orcamento enviar subir start begin review" },
   { title: "Negotiations", subtitle: "Agents negotiating with suppliers", url: "/negotiations", module: "Negotiations", keys: "negotiations negotiation negotiate offers offer deals counter negociacao negociacoes ofertas winner recommendation" },
   { title: "Purchase orders", subtitle: "POs issued from negotiations", url: "/purchase-orders", module: "Purchase orders", keys: "purchase orders pos po issued pedidos compra ordens" },
   { title: "Products", subtitle: "The catalog: SKUs and styles", url: "/products", module: "Products", keys: "products product catalog sku skus style styles produtos catalogo" },

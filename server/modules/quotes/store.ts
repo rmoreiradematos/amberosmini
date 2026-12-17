@@ -19,6 +19,7 @@ export type QuotationLine = {
   description?: string;
   match: QuotationMatch;
   tiers: Tier[];
+  excluded: boolean;
 };
 
 export type Quotation = {
@@ -27,8 +28,11 @@ export type Quotation = {
   supplier?: string;
   currency: string;
   terms: Terms;
+  guidanceNote: string;
   lines: QuotationLine[];
   issues: Issue[];
+  /** True when every ambiguous line is resolved and every unmatched line is excluded. */
+  readyToNegotiate: boolean;
   createdAt: string;
 };
 
@@ -56,30 +60,44 @@ function toMatch(r: catalog.MatchResult): QuotationMatch {
   return { status: r.status, ...(r.sku ? { sku: r.sku } : {}), candidates: r.candidates ?? [], reason: r.reason };
 }
 
+/** Negotiation can start only when no line is still ambiguous and unmatched ones are excluded. */
+export function readyToNegotiate(lines: QuotationLine[]): boolean {
+  return lines.every((l) => {
+    if (l.excluded) return true;
+    if (l.match.status === "ambiguous") return false;
+    if (l.match.status === "unmatched") return false;
+    return true;
+  });
+}
+
 function rowToQuotation(
   head: typeof quotations.$inferSelect,
   lines: { line: typeof quotationLines.$inferSelect; tiers: Tier[] }[],
   issues: Issue[],
 ): Quotation {
+  const mapped: QuotationLine[] = lines.map(({ line, tiers }) => ({
+    id: line.id,
+    rawSku: line.rawSku,
+    ...(line.description ? { description: line.description } : {}),
+    match: {
+      status: line.matchStatus,
+      ...(line.matchedSku ? { sku: line.matchedSku } : {}),
+      candidates: line.matchCandidates,
+      reason: line.matchReason,
+    },
+    tiers,
+    excluded: line.excluded,
+  }));
   return {
     id: head.id,
     fileName: head.fileName,
     ...(head.supplier ? { supplier: head.supplier } : {}),
     currency: head.currency,
     terms: head.terms,
-    lines: lines.map(({ line, tiers }) => ({
-      id: line.id,
-      rawSku: line.rawSku,
-      ...(line.description ? { description: line.description } : {}),
-      match: {
-        status: line.matchStatus,
-        ...(line.matchedSku ? { sku: line.matchedSku } : {}),
-        candidates: line.matchCandidates,
-        reason: line.matchReason,
-      },
-      tiers,
-    })),
+    guidanceNote: head.guidanceNote,
+    lines: mapped,
     issues,
+    readyToNegotiate: readyToNegotiate(mapped),
     createdAt: head.createdAt.toISOString(),
   };
 }
@@ -215,6 +233,69 @@ export async function get(quotationId: string): Promise<Quotation | null> {
   const head = await getHead(quotationId);
   if (!head) return null;
   return rowToQuotation(head, await loadLines(quotationId), await loadIssues(quotationId));
+}
+
+async function requireQuotation(quotationId: string): Promise<Quotation> {
+  const q = await get(quotationId);
+  if (!q) throw Object.assign(new Error("quotation not found"), { status: 404 });
+  return q;
+}
+
+/** Saves the free-text guidance the brand wants the negotiation to honour. */
+export async function updateGuidance(quotationId: string, guidanceNote: string): Promise<Quotation> {
+  await requireQuotation(quotationId);
+  await db().update(quotations).set({ guidanceNote }).where(eq(quotations.id, quotationId));
+  return requireQuotation(quotationId);
+}
+
+/** Picks one catalog candidate for an ambiguous line. */
+export async function resolveLine(quotationId: string, lineId: string, sku: string): Promise<Quotation> {
+  const q = await requireQuotation(quotationId);
+  const line = q.lines.find((l) => l.id === lineId);
+  if (!line) throw Object.assign(new Error("line not found"), { status: 404 });
+  if (line.match.status !== "ambiguous") throw Object.assign(new Error("Only ambiguous lines can be resolved by picking a candidate."), { status: 400 });
+  if (!line.match.candidates.includes(sku)) throw Object.assign(new Error("That SKU is not one of the candidates for this line."), { status: 400 });
+
+  await db()
+    .update(quotationLines)
+    .set({
+      matchStatus: "corrected",
+      matchedSku: sku,
+      matchReason: `Resolved by user to ${sku}`,
+      matchCandidates: line.match.candidates,
+      excluded: false,
+    })
+    .where(eq(quotationLines.id, lineId));
+  return requireQuotation(quotationId);
+}
+
+/** Drops an unmatched line from the negotiation set. */
+export async function excludeLine(quotationId: string, lineId: string): Promise<Quotation> {
+  const q = await requireQuotation(quotationId);
+  const line = q.lines.find((l) => l.id === lineId);
+  if (!line) throw Object.assign(new Error("line not found"), { status: 404 });
+  if (line.match.status !== "unmatched") throw Object.assign(new Error("Only unmatched lines can be excluded."), { status: 400 });
+
+  await db().update(quotationLines).set({ excluded: true }).where(eq(quotationLines.id, lineId));
+  return requireQuotation(quotationId);
+}
+
+/**
+ * Gates starting a negotiation. Stage 4 owns the workflow; this only checks
+ * the review gate and acknowledges the request.
+ */
+export async function startNegotiation(quotationId: string): Promise<{ ok: true }> {
+  const q = await requireQuotation(quotationId);
+  if (!q.readyToNegotiate) {
+    const ambiguous = q.lines.filter((l) => !l.excluded && l.match.status === "ambiguous").length;
+    const unmatched = q.lines.filter((l) => !l.excluded && l.match.status === "unmatched").length;
+    const parts = [
+      ambiguous ? `${ambiguous} ambiguous line${ambiguous === 1 ? "" : "s"}` : null,
+      unmatched ? `${unmatched} unmatched line${unmatched === 1 ? "" : "s"}` : null,
+    ].filter(Boolean);
+    throw Object.assign(new Error(`Resolve or exclude blocking lines before negotiating (${parts.join(", ")}).`), { status: 400 });
+  }
+  return { ok: true };
 }
 
 /** Strips match metadata so a stored quotation compares to a golden ParsedQuote. */
