@@ -1,9 +1,16 @@
-import { asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull } from "drizzle-orm";
 import { db } from "../../db/client";
 import { sendEvent } from "../../inngest/client";
 import * as negotiation from "../negotiation";
 import * as suppliers from "../suppliers";
-import { convertIdempotencyKeys, poOutbox, purchaseOrders, type PurchaseOrderLine, type PurchaseOrderStatus } from "./schema";
+import {
+  convertIdempotencyKeys,
+  poOutbox,
+  purchaseOrders,
+  type PurchaseOrderLine,
+  type PurchaseOrderStatus,
+  type SnapshottedInstalment,
+} from "./schema";
 
 const id = () => crypto.randomUUID();
 
@@ -225,4 +232,63 @@ export async function get(purchaseOrderId: string): Promise<PurchaseOrder | null
 /** Test helper: list POs for one negotiation. */
 export async function listForNegotiation(negotiationId: string): Promise<PurchaseOrder[]> {
   return forNegotiation(negotiationId);
+}
+
+/** Issued POs created on or after `since` (inclusive), newest first. */
+export async function listIssuedSince(since: Date): Promise<PurchaseOrder[]> {
+  const rows = await db()
+    .select()
+    .from(purchaseOrders)
+    .where(and(eq(purchaseOrders.status, "issued"), gte(purchaseOrders.createdAt, since)))
+    .orderBy(desc(purchaseOrders.createdAt));
+  return hydrateWithNames(rows, await supplierNames());
+}
+
+export type CreateIssuedInput = {
+  negotiationId: string;
+  supplierId: string;
+  leadTimeDays: number;
+  paymentTerms: string;
+  instalments: SnapshottedInstalment[];
+  sharePct?: number;
+  lines: PurchaseOrderLine[];
+  /** Optional fixed id (tests). */
+  id?: string;
+  createdAt?: Date;
+};
+
+/**
+ * Seeds an already-issued PO for CoS/⌘K tests. Convert-to-PO (ADR-006) owns
+ * the transactional path; this helper only mints rows for assistant coverage.
+ */
+export async function createIssued(input: CreateIssuedInput): Promise<PurchaseOrder> {
+  const poId = input.id ?? id();
+  const createdAt = input.createdAt ?? new Date();
+  const sharePct = input.sharePct ?? 100;
+  const total = lineTotal(input.lines);
+  await db().insert(purchaseOrders).values({
+    id: poId,
+    negotiationId: input.negotiationId,
+    supplierId: input.supplierId,
+    status: "issued",
+    leadTimeDays: input.leadTimeDays,
+    paymentTerms: input.paymentTerms,
+    instalments: input.instalments,
+    lines: input.lines,
+    total,
+    sharePct,
+    createdAt,
+  });
+  const po = await get(poId);
+  if (!po) throw new Error("Purchase order was not saved.");
+  return po;
+}
+
+/** Start of the current ISO week (Monday 00:00 UTC). */
+export function startOfUtcWeek(now = new Date()): Date {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const day = d.getUTCDay(); // 0 Sun … 6 Sat
+  const offset = day === 0 ? 6 : day - 1;
+  d.setUTCDate(d.getUTCDate() - offset);
+  return d;
 }

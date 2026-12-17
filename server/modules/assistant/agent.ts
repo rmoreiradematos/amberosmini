@@ -4,14 +4,15 @@
  * every number, row and file comes from the records. Without a model, a
  * deterministic planner picks the same tools.
  *
- * Tools are added as the domain grows: catalog and suppliers today;
- * quotations, negotiations and purchase orders as those modules land.
+ * Tools are read-only over catalog, suppliers, negotiations and purchase orders.
  */
 import { asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { generateStructured, generateText, llmAvailable, llmLabel } from "../../ai/llm";
 import { db } from "../../db/client";
 import * as catalog from "../catalog";
+import * as negotiation from "../negotiation";
+import * as purchasing from "../purchasing";
 import * as suppliers from "../suppliers";
 import * as guard from "./guard";
 import { loadNames } from "./navigate";
@@ -26,6 +27,15 @@ type Out = { lines: string[]; table?: Table; steps: Step[] };
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const SKU = /\b[a-z]{2,4}\d{2,4}(?:-[a-z0-9]{2,4}){0,3}\b/i;
+const SUPPLIER_NUM = /\b(?:supplier|fornecedor|s)\s*([123])\b/i;
+
+function supplierIdFromArgs(a: Args): string | undefined {
+  if (a.supplier?.match(/^sup_[123]$/)) return a.supplier;
+  const fromArg = a.supplier?.match(SUPPLIER_NUM)?.[1] ?? a.supplier?.match(/^([123])$/)?.[1];
+  if (fromArg) return `sup_${fromArg}`;
+  const fromQuery = a.query?.match(SUPPLIER_NUM)?.[1];
+  return fromQuery ? `sup_${fromQuery}` : undefined;
+}
 
 export function tableCsv(t: Table) {
   const esc = (v: unknown) => {
@@ -75,6 +85,101 @@ export const TOOLS: Record<string, { description: string; run: (a: Args) => Prom
       };
     },
   },
+  negotiation_winner: {
+    description: "Explain why a supplier won a completed negotiation, citing scored numbers (landed cost, lead time, quality, payment).",
+    run: async (a) => {
+      const supplierId = supplierIdFromArgs(a);
+      const explained = await negotiation.explainWinner({ supplierId });
+      if (!explained) {
+        return {
+          lines: [
+            supplierId
+              ? `No completed negotiation where ${supplierId.replace("sup_", "Supplier ")} is among the awards.`
+              : "No completed negotiation with scored supplier offers yet.",
+          ],
+          steps: [{ label: "Looked for a scored winner", detail: "negotiation.explainWinner()" }],
+        };
+      }
+      const awards = explained.recommendation.awards.map((x) => x.supplierId.replace("sup_", "Supplier "));
+      return {
+        lines: explained.lines,
+        table: {
+          title: "Recommendation scores",
+          columns: ["Supplier", "Score", "Landed $/unit", "Lead time", "Quality", "Share"],
+          rows: explained.recommendation.scores.map((s) => {
+            const share = explained.recommendation.awards.find((a) => a.supplierId === s.supplierId)?.sharePct ?? 0;
+            return [
+              s.supplierId.replace("sup_", "Supplier "),
+              s.total.toFixed(3),
+              s.metrics.landedCostPerUnit.toFixed(2),
+              `${s.metrics.leadTimeDays} days`,
+              s.metrics.quality,
+              share ? `${share}%` : "—",
+            ];
+          }),
+          links: explained.recommendation.scores.map(() => `/negotiations/${explained.negotiationId}`),
+        },
+        steps: [
+          {
+            label: `Scored ${plural(explained.recommendation.scores.length, "offer")} → ${awards.join(", ") || "no award"}`,
+            detail: `negotiation.explainWinner(${supplierId ? `supplierId=${supplierId}` : ""})`,
+          },
+        ],
+      };
+    },
+  },
+  open_negotiations: {
+    description: "List negotiations that are still open (pending or running).",
+    run: async () => {
+      const rows = await negotiation.listOpen();
+      return {
+        lines: rows.length
+          ? [`**${plural(rows.length, "open negotiation")}**.`]
+          : ["There are no open negotiations right now."],
+        table: rows.length
+          ? {
+              title: "Open negotiations",
+              columns: ["Negotiation", "Status", "Guidance", "Updated"],
+              rows: rows.map((n) => [
+                n.id,
+                n.status,
+                n.guidanceNote || "—",
+                n.updatedAt.slice(0, 10),
+              ]),
+              links: rows.map((n) => `/negotiations/${n.id}`),
+            }
+          : undefined,
+        steps: [{ label: `Listed ${plural(rows.length, "open negotiation")}`, detail: "negotiation.listOpen()" }],
+      };
+    },
+  },
+  pos_issued_this_week: {
+    description: "Purchase orders issued since the start of this week (UTC).",
+    run: async () => {
+      const since = purchasing.startOfUtcWeek();
+      const rows = await purchasing.listIssuedSince(since);
+      return {
+        lines: rows.length
+          ? [`**${plural(rows.length, "PO")}** issued since **${since.toISOString().slice(0, 10)}** (week start, UTC).`]
+          : ["No purchase orders were issued this week."],
+        table: rows.length
+          ? {
+              title: "POs issued this week",
+              columns: ["PO", "Supplier", "Total", "Status", "Issued"],
+              rows: rows.map((p) => [
+                p.id,
+                p.supplierName ?? p.supplierId,
+                `$${p.total.toFixed(2)}`,
+                p.status,
+                p.createdAt.slice(0, 10),
+              ]),
+              links: rows.map((p) => `/purchase-orders/${p.id}`),
+            }
+          : undefined,
+        steps: [{ label: `Listed ${plural(rows.length, "issued PO")}`, detail: "purchasing.listIssuedSince(startOfUtcWeek())" }],
+      };
+    },
+  },
 };
 
 const TOOL_NAMES = Object.keys(TOOLS);
@@ -88,6 +193,18 @@ export function planRules(text: string, previous: ToolCall[]): ToolCall[] {
   if (WANTS_EXPORT.test(s) && previous.length) return [{ tool: "export_csv", args: {} }];
   const sku = text.match(SKU)?.[0];
   if (sku) return [{ tool: "find_products", args: { query: sku.toUpperCase() } }];
+
+  if (/\b(why|porque|por que).{0,40}\b(win|won|venced|ganh)/.test(s) || /\b(who|quem).{0,20}\b(won|win|venced)/.test(s) || /\bwinner\b/.test(s)) {
+    const sup = text.match(SUPPLIER_NUM)?.[1];
+    return [{ tool: "negotiation_winner", args: sup ? { supplier: `sup_${sup}`, query: text.trim() } : { query: text.trim() } }];
+  }
+  if (/\bopen\b.{0,20}\bnegotiat|\bnegotiat.{0,20}\bopen\b|\bnegociac.{0,20}\babert/.test(s)) {
+    return [{ tool: "open_negotiations", args: {} }];
+  }
+  if (/\b(pos?|purchase orders?|pedidos? de compra)\b.{0,30}\b(issued|this week|esta semana|semana)\b|\b(issued|emitid).{0,20}\b(pos?|purchase|pedidos?)\b/.test(s) || /\bpos?\s+issued\s+this\s+week\b/.test(s)) {
+    return [{ tool: "pos_issued_this_week", args: {} }];
+  }
+
   const calls: ToolCall[] = [];
   if (/supplier|vendor|factory|fornecedor|lead time|prazo|payment terms|quality|qualidade/.test(s)) calls.push({ tool: "suppliers", args: {} });
   if (/catalog|catalogo|how many (skus|products)|quantos (skus|produtos)/.test(s)) calls.push({ tool: "catalog_summary", args: {} });
