@@ -2,6 +2,7 @@ import { z } from "zod";
 import { generateStructured } from "../../ai/llm";
 import { env } from "../../env";
 import { classifyHeader, COLUMN_FIELDS, currencyOf, isTitle, isTotalLabel, leadTimeDays, matchTerm, type ColumnField, type TermKey } from "./dictionary";
+import { fixSwappedPriceQuantity } from "./swap";
 import type { Cell, Sheet } from "./workbook";
 
 export type Tier = { minQty: number; unitPrice: number; discountPct?: number };
@@ -15,7 +16,8 @@ export type IssueKind =
   | "no-price" // a SKU row without a readable price
   | "conflicting-tier" // the same SKU and quantity quoted twice at different terms: the first is kept
   | "currency-assumed" // no currency anywhere in the file: USD
-  | "no-table"; // no line-item table in any sheet
+  | "no-table" // no line-item table in any sheet
+  | "swapped-columns"; // unit price and quantity columns hold each other's values
 /** `cell` is an A1 reference in `sheet`; `field` is what the model read a column as. */
 export type Issue = { kind: IssueKind; message: string; sheet?: string; cell?: string; field?: ColumnField };
 export type ParsedQuote = { supplier?: string; currency: string; lines: QuoteLine[]; terms: Terms; issues: Issue[] };
@@ -31,7 +33,7 @@ type Column = { col: number; field: ColumnField; header: string; tierQty?: numbe
  * - Terms and the supplier are "label: value" pairs anywhere outside the table, in one cell or two.
  * - Only columns the rules can't place go to the model (`opts.model`, default MODEL_PARSER),
  *   and each of its answers becomes an issue for the user to confirm.
- * Prices and quantities are read as written: checking them against each other is a later step.
+ * Plausibility checks swap mislabelled price and quantity columns when the values contradict the headers.
  */
 export async function parseQuotation(grid: Sheet[], opts: { model?: string } = {}): Promise<ParsedQuote> {
   const issues: Issue[] = [];
@@ -215,12 +217,16 @@ function readLines(sheet: Sheet, header: number, columns: Column[], used: Set<nu
   const qty = columns.find((c) => c.field === "quantity");
   const disc = columns.find((c) => c.field === "discountPct");
   const prices = columns.filter((c) => c.field === "unitPrice");
+  const lonePrice = prices.length === 1 && prices[0]!.tierQty === undefined ? prices[0] : undefined;
   const rows = sheet.rows.slice(header + 1);
 
   // Discounts in a cell formatted as % arrive as fractions (0.05): read them as percentages.
   const discounts = disc ? rows.map((r) => toNumber(r[disc.col] ?? null)).filter((n): n is number => n !== undefined) : [];
   const scale = discounts.length && discounts.every((n) => n <= 1) && discounts.some((n) => n > 0) ? 100 : 1;
   let missingQty = false;
+
+  type Draft = { r: number; rawSku: string; description: string; discountPct?: number; tiers: Tier[] };
+  const drafts: Draft[] = [];
 
   rows.forEach((row, i) => {
     const r = header + 1 + i;
@@ -243,24 +249,55 @@ function readLines(sheet: Sheet, header: number, columns: Column[], used: Set<nu
       if (looksLikeCode(rawSku)) issues.push({ kind: "no-price", sheet: sheet.name, cell: ref(r, sku.col), message: `${rawSku} has no readable price, so it was left out.` });
       return;
     }
-    used.add(r);
+    drafts.push({
+      r,
+      rawSku,
+      description: desc ? textOf(row[desc.col] ?? null).trim() : "",
+      ...(discountPct !== undefined ? { discountPct } : {}),
+      tiers,
+    });
+  });
 
-    let line = lines.get(rawSku);
-    if (!line) lines.set(rawSku, (line = { rawSku, tiers: [] }));
-    const description = desc ? textOf(row[desc.col] ?? null).trim() : "";
-    if (!line.description && description) line.description = description;
-    for (const t of tiers) {
+  if (lonePrice && qty && drafts.length) {
+    const forSwap = drafts
+      .map((d) => {
+        const t = d.tiers[0];
+        return t && d.tiers.length === 1 ? { unitPrice: t.unitPrice, quantity: t.minQty, draft: d } : null;
+      })
+      .filter((x): x is { unitPrice: number; quantity: number; draft: Draft } => x !== null);
+    if (forSwap.length === drafts.length) {
+      const { rows: fixed, issues: swapIssues } = fixSwappedPriceQuantity(
+        forSwap.map((x) => ({ unitPrice: x.unitPrice, quantity: x.quantity })),
+        { unitPrice: lonePrice.header, quantity: qty.header },
+      );
+      if (swapIssues.length) {
+        for (const si of swapIssues) issues.push({ kind: "swapped-columns", sheet: sheet.name, message: si.message });
+        fixed.forEach((f, i) => {
+          const t = forSwap[i]!.draft.tiers[0]!;
+          t.minQty = f.quantity;
+          t.unitPrice = f.unitPrice;
+        });
+      }
+    }
+  }
+
+  for (const d of drafts) {
+    used.add(d.r);
+    let line = lines.get(d.rawSku);
+    if (!line) lines.set(d.rawSku, (line = { rawSku: d.rawSku, tiers: [] }));
+    if (!line.description && d.description) line.description = d.description;
+    for (const t of d.tiers) {
       const same = line.tiers.find((o) => o.minQty === t.minQty);
       if (!same) line.tiers.push(t);
       else if (same.unitPrice !== t.unitPrice || same.discountPct !== t.discountPct)
         issues.push({
           kind: "conflicting-tier",
           sheet: sheet.name,
-          cell: ref(r, sku.col),
-          message: `${rawSku} at ${t.minQty} units is quoted twice: ${describe(same)} and ${describe(t)} here. The first was kept.`,
+          cell: ref(d.r, sku.col),
+          message: `${d.rawSku} at ${t.minQty} units is quoted twice: ${describe(same)} and ${describe(t)} here. The first was kept.`,
         });
     }
-  });
+  }
 
   if (missingQty) issues.push({ kind: "missing-quantity", sheet: sheet.name, message: `Some prices in "${sheet.name}" have no quantity; their tier starts at 1 unit.` });
 }
