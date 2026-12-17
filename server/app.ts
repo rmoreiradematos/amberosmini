@@ -6,8 +6,10 @@ import { z } from "zod";
 import { requireIdentity } from "../cursor/identity";
 import { callerContext, chargeWorkflow } from "./ai/budget";
 import { db } from "./db/client";
+import { isPublishedApp } from "./host";
 import { inngest } from "./inngest/client";
 import { functions } from "./inngest/functions";
+import { allow, callerOf, modelBudget, uploadBudget } from "./rate";
 import * as assistant from "./modules/assistant";
 import * as catalog from "./modules/catalog";
 import * as negotiation from "./modules/negotiation";
@@ -23,14 +25,19 @@ function quotationWithGuidance(q: quotes.Quotation) {
   return { ...q, guidance: negotiation.parseGuidance(q.guidanceNote) };
 }
 
+const busy = (c: { json: (body: unknown, status?: number) => Response }) => c.json({ error: "Too many requests. Wait a few minutes and try again." }, 429);
+
 /** The HTTP surface. Modules hold the logic; routes only validate input and shape output. */
 export function createApp() {
+  const inngestServe = isPublishedApp() ? null : serve({ client: inngest, functions });
   const api = new Hono()
     .get("/health", async (c) => {
       await db().execute(sql`select 1`);
       return c.json({ ok: true });
     })
     .post("/system/ping", async (c) => {
+      if (isPublishedApp()) return c.json({ error: "Not available." }, 404);
+      if (!allow("ping", callerOf((name) => c.req.header(name)), 10)) return busy(c);
       chargeWorkflow("ping");
       const { ids } = await inngest.send({ name: "system/ping", data: {} });
       return c.json({ eventId: ids[0] }, 202);
@@ -45,6 +52,7 @@ export function createApp() {
 
     // Quotations
     .post("/quotations", async (c) => {
+      if (!allow("upload", callerOf((name) => c.req.header(name)), uploadBudget())) return busy(c);
       const body = await c.req.parseBody();
       const file = body.file;
       if (!(file instanceof File)) return c.json({ error: "Send the spreadsheet as multipart field file." }, 400);
@@ -53,7 +61,7 @@ export function createApp() {
         return c.json(await quotes.createFromXlsx(file.name, bytes), 201);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (message.includes(".xlsx") || message.includes("5 MB") || message.includes("size cap")) return c.json({ error: message }, 400);
+        if (message.includes(".xlsx") || message.includes("5 MB") || message.includes("too large") || message.includes("size cap")) return c.json({ error: message }, 400);
         throw err;
       }
     })
@@ -91,6 +99,7 @@ export function createApp() {
       }
     })
     .post("/quotations/:id/start-negotiation", async (c) => {
+      if (!allow("negotiate", callerOf((name) => c.req.header(name)), modelBudget())) return busy(c);
       try {
         chargeWorkflow("negotiation");
         return c.json(await quotes.startNegotiation(c.req.param("id")), 202);
@@ -109,6 +118,7 @@ export function createApp() {
       return c.json(n);
     })
     .post("/negotiations", zValidator("json", negotiation.CreateNegotiationBodySchema), async (c) => {
+      if (!allow("negotiate", callerOf((name) => c.req.header(name)), modelBudget())) return busy(c);
       const body = c.req.valid("json");
       try {
         chargeWorkflow("negotiation");
@@ -168,6 +178,7 @@ export function createApp() {
       return c.json({ results: r.results, decided: r.decided, blocked: r.blocked && !r.blocked.ok ? r.blocked.message : null, modules: assistant.navigate.MODULES });
     })
     .get("/navigate/ai", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {
+      if (!allow("model", callerOf((name) => c.req.header(name)), modelBudget())) return busy(c);
       const { q, module } = c.req.valid("query");
       return c.json({ pick: await assistant.navigate.modelPick(q, moduleParam(module)) });
     })
@@ -176,6 +187,7 @@ export function createApp() {
     .get("/assistant/threads", async (c) => c.json(await assistant.agent.listThreads()))
     .get("/assistant/threads/:id", async (c) => c.json(await assistant.agent.messages(c.req.param("id"))))
     .post("/assistant/messages", zValidator("json", z.object({ threadId: z.string().nullish(), text: z.string().min(1).max(2000) })), async (c) => {
+      if (!allow("model", callerOf((name) => c.req.header(name)), modelBudget())) return busy(c);
       const { threadId, text } = c.req.valid("json");
       return c.json(await assistant.agent.send(threadId ?? null, text));
     })
@@ -203,7 +215,7 @@ export function createApp() {
     return callerContext.run(identity.sub, () => next());
   });
   return app
-    .on(["GET", "POST", "PUT"], "/api/inngest", serve({ client: inngest, functions }))
+    .on(["GET", "POST", "PUT"], "/api/inngest", (c) => (inngestServe ? inngestServe(c) : c.json({ error: "Not available." }, 404)))
     .route("/api", api)
     .onError((err, c) => {
       const message = err instanceof Error ? err.message : "Request failed";

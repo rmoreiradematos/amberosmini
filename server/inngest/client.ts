@@ -1,8 +1,12 @@
 import { Inngest } from "inngest";
 import { env } from "../env";
+import { isPublishedApp } from "../host";
 
-/** One Inngest app for the whole monolith. Functions live next to the module that owns them. */
-export const inngest = new Inngest({ id: "amberosmini", isDev: env.INNGEST_DEV });
+/**
+ * One Inngest app for the whole monolith. Functions live next to the module that owns them.
+ * The published host is never the unsigned dev server: local `bun dev` still is.
+ */
+export const inngest = new Inngest({ id: "amberosmini", isDev: isPublishedApp() ? false : env.INNGEST_DEV });
 
 /** Shown when the host has no Inngest dev server and no Inngest event key. */
 export const INNGEST_REQUIRED_MESSAGE =

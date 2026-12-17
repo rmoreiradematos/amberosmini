@@ -5,9 +5,6 @@ export type Cell = string | number | boolean | Date | null;
 
 /** A compressed upload cannot expand into an unbounded grid. */
 const MAX_UNCOMPRESSED = 8 * 1024 * 1024;
-const MAX_SHEETS = 12;
-const MAX_ROWS = 2_000;
-const MAX_COLS = 64;
 
 /** Rejects a zip whose entries claim more bytes than the upload cap allows. */
 export function assertSpreadsheetExpansion(bytes: Uint8Array): void {
@@ -43,6 +40,11 @@ function findEocd(bytes: Uint8Array): number {
 
 /** A sheet as a rectangular grid. rows[r][c] is Excel row r+1, column c+1, so A1 is rows[0][0]. */
 export type Sheet = { name: string; rows: Cell[][] };
+
+/** Above the challenge fixtures, and small enough that one upload cannot walk a huge grid. */
+export const MAX_SHEETS = 12;
+export const MAX_ROWS = 4_000;
+export const MAX_COLS = 64;
 
 /**
  * Reads every sheet of an XLSX file into a raw grid (PLAN step 1, ADR-001).
