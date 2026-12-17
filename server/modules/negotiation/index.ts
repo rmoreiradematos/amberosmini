@@ -81,6 +81,7 @@ export {
   type BestOffer,
   type TranscriptEntry,
 } from "./store";
+export { explainWinner, listOpen, type WinnerExplanation } from "./winner";
 export {
   negotiations,
   negotiationMessages,

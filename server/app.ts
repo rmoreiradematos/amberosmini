@@ -132,6 +132,14 @@ export function createApp() {
       return c.json(po);
     })
 
+    // Purchase orders (read; convert lands with the purchase-orders card)
+    .get("/purchase-orders", async (c) => c.json(await purchasing.list()))
+    .get("/purchase-orders/:id", async (c) => {
+      const po = await purchasing.get(c.req.param("id"));
+      if (!po) return c.json({ error: "purchase order not found" }, 404);
+      return c.json(po);
+    })
+
     // ⌘K
     .get("/navigate", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {
       const { q, module } = c.req.valid("query");

@@ -11,6 +11,9 @@
 import { z } from "zod";
 import { generateStructured, llmAvailable } from "../../ai/llm";
 import * as catalog from "../catalog";
+import * as negotiation from "../negotiation";
+import * as purchasing from "../purchasing";
+import * as quotes from "../quotes";
 import * as suppliers from "../suppliers";
 import * as guard from "./guard";
 
@@ -31,6 +34,8 @@ const PAGES: Page[] = [
 ];
 
 const ALLOWED_PATHS = new Set(PAGES.map((p) => p.url));
+/** Detail pages minted from record ids (quotations, negotiations, POs). */
+const RECORD_PATH = /^\/(quotations|negotiations|purchase-orders)\/[^/]+$/;
 
 /** Rejected destinations (failed the allowlist): inspectable in tests. */
 export const destinationRejections: { url: string; reason: string }[] = [];
@@ -41,7 +46,7 @@ export function isAllowedDestination(url: string): boolean {
   try {
     const u = new URL(url, "http://app.local");
     if (u.host !== "app.local" || u.username || u.password) return false;
-    return ALLOWED_PATHS.has(u.pathname);
+    return ALLOWED_PATHS.has(u.pathname) || RECORD_PATH.test(u.pathname);
   } catch {
     return false;
   }
@@ -127,6 +132,70 @@ export async function resolve(text: string, only?: Module, raw = text): Promise<
   if (supNum) {
     const s = await suppliers.get(`sup_${supNum[1]}`);
     if (s) add({ title: s.name, subtitle: `Quality ${s.quality} · ${s.leadTimeDays} days · ${s.paymentTerms}`, url: "/suppliers", module: "Suppliers", score: 12 });
+  }
+
+  const wantsQuote = /\b(quotation|quote|cotacao|orcamento)\b/.test(typed);
+  const wantsNego = /\b(negotiation|negociacao)\b/.test(typed);
+  const wantsPo = /\b(po|pos|purchase[\s-]?order|pedido|pedidos)\b/.test(typed);
+  const uuid = typed.match(/\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i)?.[1];
+  const poId = typed.match(/\b(po_[a-z0-9]+)\b/i)?.[1];
+  const supplierHint = typed.match(/\b(?:supplier|fornecedor|s)\s*([123])\b/)?.[1];
+
+  if (wantsQuote || uuid) {
+    const all = await quotes.list();
+    for (const q of all) {
+      const byId = uuid && q.id.toLowerCase() === uuid.toLowerCase();
+      const bySupplier =
+        !!q.supplier &&
+        (wantsQuote || !!supplierHint) &&
+        (supplierHint
+          ? fold(q.supplier).includes(`supplier ${supplierHint}`) || fold(q.supplier).includes(`s${supplierHint}`)
+          : words(typed).some((w) => w.length >= 3 && fold(q.supplier!).includes(w)));
+      if (!byId && !bySupplier) continue;
+      add({
+        title: q.supplier ? `${q.fileName} · ${q.supplier}` : q.fileName,
+        subtitle: `Quotation · ${q.lineCount} lines · ${q.currency}`,
+        url: `/quotations/${q.id}`,
+        module: "Quotations",
+        score: byId ? 22 : 14,
+      });
+    }
+  }
+
+  if (wantsNego || uuid) {
+    const all = await negotiation.list();
+    for (const n of all) {
+      const byId = uuid && n.id.toLowerCase() === uuid.toLowerCase();
+      let bySupplier = false;
+      if (supplierHint && (wantsNego || byId)) {
+        const detail = await negotiation.get(n.id);
+        bySupplier = !!detail?.offers.some((o) => o.supplierId === `sup_${supplierHint}`) || n.bestOffer?.supplierId === `sup_${supplierHint}`;
+      }
+      if (!byId && !bySupplier) continue;
+      add({
+        title: `Negotiation ${n.id.slice(0, 8)}`,
+        subtitle: `${n.status}${n.bestOffer ? ` · best ${n.bestOffer.supplierId.replace("sup_", "Supplier ")}` : ""}`,
+        url: `/negotiations/${n.id}`,
+        module: "Negotiations",
+        score: byId ? 22 : 14,
+      });
+    }
+  }
+
+  if (wantsPo || poId) {
+    const all = await purchasing.list();
+    for (const p of all) {
+      const byId = poId && p.id.toLowerCase() === poId.toLowerCase();
+      const bySupplier = !!supplierHint && p.supplierId === `sup_${supplierHint}`;
+      if (!byId && !(wantsPo && bySupplier)) continue;
+      add({
+        title: p.id,
+        subtitle: `${p.supplierName ?? p.supplierId} · $${p.total.toFixed(2)} · ${p.status}`,
+        url: `/purchase-orders/${p.id}`,
+        module: "Purchase orders",
+        score: byId ? 22 : 14,
+      });
+    }
   }
 
   // A SKU or its family: the product list filtered to it.
