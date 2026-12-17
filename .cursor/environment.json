@@ -4,7 +4,7 @@
   "terminals": [
     {
       "name": "app",
-      "command": "MODEL_BRAND=anthropic/claude-sonnet-5-5 MODEL_SUPPLIER=anthropic/claude-haiku-5-5 MODEL_PARSER=anthropic/claude-haiku-5-5 MODEL_ASSISTANT=anthropic/claude-haiku-5-5 bun dev"
+      "command": "MODEL_BRAND=google/gemini-3-flash MODEL_SUPPLIER=google/gemini-3-flash MODEL_PARSER=google/gemini-3-flash MODEL_ASSISTANT=google/gemini-3-flash bun dev"
     }
   ]
 }
