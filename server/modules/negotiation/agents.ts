@@ -239,6 +239,8 @@ export function explainInstructions(guidanceNote: string): string {
     `Guidance from the sourcing manager: ${guidance}`,
     "Write a short plain-English explanation that cites the concrete numbers you were given",
     "(landed cost per unit, lead time days, quality, payment cash impact, fulfilment, weights and share percentages).",
+    "When the recommendation is a split award, explain the trade-off of splitting",
+    "(for example keeping a preferred supplier on the share they can fulfil and covering the rest elsewhere).",
     "Do not invent numbers that are not in the score payload.",
   ].join(" ");
 }

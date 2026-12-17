@@ -28,7 +28,10 @@ type NegotiationDetail = {
   createdAt: string;
   updatedAt: string;
   bestOffer: { supplierId: string; total: number; offer: Offer } | null;
+  messages: TranscriptEntry[];
   transcriptBySupplier: Record<string, TranscriptEntry[]>;
+  /** True only after round 1 while the workflow waits for capacity-changed. */
+  awaitingCapacityChange: boolean;
 };
 
 const SUPPLIER_LABEL: Record<string, string> = {
@@ -53,10 +56,16 @@ export function NegotiationPage() {
     refetchInterval: 1_500,
   });
 
+  const capacity = useAction(
+    (vars: { supplierId: "sup_1" | "sup_2" | "sup_3"; fulfilmentPct: number }) =>
+      api.post(`/negotiations/${id}/capacity`, vars),
+  );
+
   const suppliers = Object.keys(data?.transcriptBySupplier ?? {}).sort();
   const [tab, setTab] = useState("sup_1");
   const active = suppliers.includes(tab) ? tab : (suppliers[0] ?? "sup_1");
   const entries = data?.transcriptBySupplier[active] ?? [];
+  const systemMessages = (data?.messages ?? []).filter((m) => m.speaker === "system");
 
   /** Stable across double-clicks so the Idempotency-Key actually dedupes. */
   const convertKey = useRef<string | null>(null);
@@ -97,6 +106,7 @@ export function NegotiationPage() {
   const best = data.bestOffer;
   const canConvert = data.status === "completed";
   const converted = data.status === "converted";
+  const canCurveball = data.awaitingCapacityChange === true;
 
   return (
     <Page
@@ -138,6 +148,22 @@ export function NegotiationPage() {
         <Stat label="Suppliers" value={String(suppliers.length || 3)} sub="Transcript tabs below" />
       </div>
 
+      {canCurveball ? (
+        <div className="mb-6 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            disabled={capacity.isPending}
+            onClick={() => capacity.mutate({ supplierId: "sup_2", fulfilmentPct: 60 })}
+            className="rounded-md border border-line bg-white px-3 py-1.5 text-[13px] text-ink hover:bg-canvas disabled:opacity-50"
+          >
+            {capacity.isPending ? "Sending…" : "Supplier 2 can only fulfill 60%. Re-evaluate"}
+          </button>
+          <span className="text-[12px] text-muted">
+            Round 1 is done — the workflow is waiting for this capacity change.
+          </span>
+        </div>
+      ) : null}
+
       {best?.offer ? (
         <div className="mb-6 overflow-x-auto">
           <div className="mb-2 text-[13px] font-medium">Best offer lines</div>
@@ -151,6 +177,23 @@ export function NegotiationPage() {
               </tr>
             ))}
           </Table>
+        </div>
+      ) : null}
+
+      {systemMessages.length > 0 ? (
+        <div className="mb-6">
+          <div className="mb-2 text-[13px] font-medium">System / curveball</div>
+          <ul className="space-y-2">
+            {systemMessages.map((e) => (
+              <li key={e.id} className="rounded-lg border border-line px-4 py-3">
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-muted">System</span>
+                  <span className="text-[11px] text-muted">{ago(e.createdAt)}</span>
+                </div>
+                <p className="text-[13px] text-ink">{e.body}</p>
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
 

@@ -108,6 +108,22 @@ export function createApp() {
       const body = c.req.valid("json");
       return c.json(await negotiation.create({ baseline: body.baseline, guidanceNote: body.guidanceNote, quotationId: body.quotationId }), 202);
     })
+    .post("/negotiations/:id/capacity", zValidator("json", negotiation.CapacityChangeBodySchema), async (c) => {
+      try {
+        return c.json(
+          await negotiation.reportCapacityChange({
+            negotiationId: c.req.param("id"),
+            supplierId: c.req.valid("json").supplierId,
+            fulfilmentPct: c.req.valid("json").fulfilmentPct,
+          }),
+          202,
+        );
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 404) return c.json({ error: "negotiation not found" }, 404);
+        throw err;
+      }
+    })
     .post("/negotiations/:id/purchase-orders", async (c) => {
       const key = c.req.header("Idempotency-Key")?.trim();
       if (!key) return c.json({ error: "Idempotency-Key header is required" }, 400);
