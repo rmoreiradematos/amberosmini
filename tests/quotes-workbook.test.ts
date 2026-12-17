@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Workbook } from "exceljs";
 import { readWorkbook, type Cell, type Sheet } from "../server/modules/quotes";
+import { MAX_ROWS } from "../server/modules/quotes/workbook";
 
 async function build(fill: (wb: Workbook) => void): Promise<Uint8Array> {
   const wb = new Workbook();
@@ -30,6 +31,13 @@ describe("readWorkbook on built workbooks", () => {
       [null, null],
       [null, 5],
     ]);
+  });
+
+  test("rejects a grid taller than the parse cap", async () => {
+    const bytes = await build((wb) => {
+      wb.addWorksheet("Huge").getCell(MAX_ROWS + 1, 1).value = "SKU";
+    });
+    await expect(readWorkbook(bytes)).rejects.toThrow("too large");
   });
 
   test("formulas become their cached values, not formula objects", async () => {

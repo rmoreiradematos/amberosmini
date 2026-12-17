@@ -6,6 +6,11 @@ export type Cell = string | number | boolean | Date | null;
 /** A sheet as a rectangular grid. rows[r][c] is Excel row r+1, column c+1, so A1 is rows[0][0]. */
 export type Sheet = { name: string; rows: Cell[][] };
 
+/** Above the challenge fixtures, and small enough that one upload cannot walk a huge grid. */
+export const MAX_SHEETS = 12;
+export const MAX_ROWS = 4_000;
+export const MAX_COLS = 64;
+
 /**
  * Reads every sheet of an XLSX file into a raw grid (PLAN step 1, ADR-001).
  * - Formulas become their cached values (no evaluation: what the supplier saw is what we read).
@@ -16,6 +21,10 @@ export type Sheet = { name: string; rows: Cell[][] };
 export async function readWorkbook(bytes: Uint8Array | ArrayBuffer): Promise<Sheet[]> {
   const wb = new Workbook();
   await wb.xlsx.load(bytes instanceof ArrayBuffer ? bytes : bytes.slice().buffer);
+  if (wb.worksheets.length > MAX_SHEETS) throw new Error("The spreadsheet is too large.");
+  for (const ws of wb.worksheets) {
+    if (ws.rowCount > MAX_ROWS || ws.columnCount > MAX_COLS) throw new Error("The spreadsheet is too large.");
+  }
   return wb.worksheets.map((ws) => {
     const rows: Cell[][] = [];
     let width = 0;

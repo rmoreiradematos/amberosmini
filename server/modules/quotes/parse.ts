@@ -42,6 +42,7 @@ export async function parseQuotation(grid: Sheet[], opts: { model?: string } = {
   let headerCurrency: string | undefined;
   let letterhead: string | undefined;
   let tables = 0;
+  const modelCalls = { left: 8 };
 
   for (const sheet of grid) {
     const used = new Set<number>();
@@ -52,7 +53,7 @@ export async function parseQuotation(grid: Sheet[], opts: { model?: string } = {
       const headers = sheet.rows[header]!;
       headerCurrency ??= headers.map((h) => (typeof h === "string" ? currencyOf(h) : undefined)).find(Boolean);
       letterhead ??= letterheadName(sheet, header);
-      const columns = await placeColumns(sheet, header, opts.model ?? env.MODEL_PARSER, issues);
+      const columns = await placeColumns(sheet, header, opts.model ?? env.MODEL_PARSER, issues, modelCalls);
       readLines(sheet, header, columns, used, lines, issues);
     }
     readTerms(sheet, used, found);
@@ -125,7 +126,7 @@ function letterheadName(sheet: Sheet, header: number): string | undefined {
 }
 
 /** Places every header by the dictionary; asks the model only about columns that hold data and that it doesn't know. */
-async function placeColumns(sheet: Sheet, header: number, model: string, issues: Issue[]): Promise<Column[]> {
+async function placeColumns(sheet: Sheet, header: number, model: string, issues: Issue[], modelCalls: { left: number }): Promise<Column[]> {
   const headers = sheet.rows[header]!;
   const below = sheet.rows.slice(header + 1);
   const values = (col: number) => below.map((r) => r[col] ?? null).filter((v) => v !== null);
@@ -139,7 +140,16 @@ async function placeColumns(sheet: Sheet, header: number, model: string, issues:
     if (field) columns.push(column(col, field, text));
     else if (values(col).length) unknown.push({ col, field: "ignore", header: text });
   });
-  if (unknown.length) await askModel(sheet, header, columns, unknown, values, model, issues);
+  if (unknown.length && modelCalls.left > 0) {
+    modelCalls.left -= 1;
+    await askModel(sheet, header, columns, unknown, values, model, issues);
+  } else if (unknown.length) {
+    issues.push({
+      kind: "missing-column",
+      sheet: sheet.name,
+      message: `The table in "${sheet.name}" has columns the dictionary doesn't know, and this file already used its model lookups.`,
+    });
+  }
 
   // One column per field, except tier prices. The SKU is the column holding codes, not line numbers ("Item No." 1, 2, 3).
   const codes = (c: Column) => values(c.col).filter((v) => typeof v === "string" && /\p{L}/u.test(v)).length;
