@@ -42,9 +42,12 @@ export async function mergeCard(branch: string, d: MergeDeps): Promise<Merged> {
 
   // 1. Migrations the branch carries would collide with main's. Replaying the commits that added them
   //    would conflict even if a later commit removed them, so such a branch becomes one commit without them.
+  //    Net-zero vs fork (added then removed) still needs the squash — revert alone sees no files.
   const fork = await sh(dir, "git", "merge-base", "HEAD", d.base);
   const subjects = await sh(dir, "git", "log", "--reverse", "--format=%s", `${fork}..HEAD`);
-  const dropped = await d.git.revert(dir, `${MIGRATIONS}/`);
+  const carried = [...new Set((await sh(dir, "git", "log", "--name-only", "--pretty=format:", `${fork}..HEAD`, "--", `${MIGRATIONS}/`)).split("\n").filter(Boolean))].sort();
+  const reverted = await d.git.revert(dir, `${MIGRATIONS}/`);
+  const dropped = [...new Set([...reverted, ...carried])].sort();
   if (dropped.length) {
     await sh(dir, "git", "reset", "-q", "--soft", fork);
     await d.git.commitAll(dir, `${subjects.split("\n")[0] || branch}\n\n${subjects}\n\nWithout the migrations the branch carried; they are generated at merge:\n${dropped.join("\n")}`);
@@ -59,13 +62,21 @@ export async function mergeCard(branch: string, d: MergeDeps): Promise<Merged> {
   log(`  rebased ${branch} on ${d.base}`);
 
   // 2–3. The migration, numbered after main's, then the checks with it in place.
-  const files = (await generateMigration(dir, { name: migrationName(branch) })).map((f) => `${MIGRATIONS}/${f}`);
-  log(files.length ? `  generated ${files.join(", ")}` : "  no schema change, no migration");
-  const check = await d.check(dir);
-  if (!check.ok) {
+  //    Any failure here (generate throw or check) must leave drizzle/ clean — otherwise the next
+  //    factory:merge aborts on porcelain and the worktree stays in an orphaned post-rebase state.
+  const cleanMigrations = async () => {
     await sh(dir, "git", "checkout", "--", MIGRATIONS).catch(() => {});
     await sh(dir, "git", "clean", "-fdq", "--", MIGRATIONS);
-    throw new Error(`\`bun run check\` fails on ${branch} rebased on ${d.base}; nothing was merged.\n${check.output.slice(-3000)}`);
+  };
+  let files: string[];
+  try {
+    files = (await generateMigration(dir, { name: migrationName(branch) })).map((f) => `${MIGRATIONS}/${f}`);
+    log(files.length ? `  generated ${files.join(", ")}` : "  no schema change, no migration");
+    const check = await d.check(dir);
+    if (!check.ok) throw new Error(`\`bun run check\` fails on ${branch} rebased on ${d.base}; nothing was merged.\n${check.output.slice(-3000)}`);
+  } catch (e) {
+    await cleanMigrations();
+    throw e;
   }
 
   // 4. The migration is committed on the branch and lands on main with the merge.

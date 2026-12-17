@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -642,6 +642,59 @@ describe("migrations are generated at merge time, not on card branches", () => {
     await expect(mergeCard("card/a-color", { repo: r.dir, base: "main", git, check })).rejects.toThrow("(fail) totals");
     expect(await sh(r.dir, "git", "rev-parse", "main")).toBe(before);
     expect(sqlFiles(a)).toEqual(["0000_init.sql"]);
+  }, 60_000);
+
+  test("if generateMigration throws after the rebase, drizzle/ is cleaned so the next merge is not blocked by porcelain", async () => {
+    const { mergeCard } = await import("../factory/merge");
+    const migrations = await import("../factory/migrations");
+    const git = await drizzleRepo();
+    const a = await git.worktree("card/a-color");
+    addColumn(a, "color");
+    await git.commitAll(a, "color");
+    const realGenerate = migrations.generateMigration.bind(migrations);
+    const spy = spyOn(migrations, "generateMigration").mockImplementation(async (dir, opts) => {
+      // Leave the same dirty drizzle/ state a failed drizzle-kit run can leave, then throw.
+      await realGenerate(dir, opts);
+      throw new Error("drizzle-kit generate failed (1): boom");
+    });
+    try {
+      await expect(mergeCard("card/a-color", { repo: r.dir, base: "main", git, check: async () => ({ ok: true, output: "" }) })).rejects.toThrow(
+        "drizzle-kit generate failed",
+      );
+      expect(await sh(a, "git", "status", "--porcelain")).toBe("");
+    } finally {
+      spy.mockRestore();
+    }
+    // Retry must not abort on porcelain left by the failure.
+    const merged = await mergeCard("card/a-color", { repo: r.dir, base: "main", git, check: async () => ({ ok: true, output: "" }) });
+    expect(merged.migrations).toEqual(["drizzle/0001_a_color.sql"]);
+  }, 60_000);
+
+  test("a branch that added then removed drizzle/ still squashes so rebase does not replay those commits", async () => {
+    const { mergeCard } = await import("../factory/merge");
+    const { generateMigration } = await import("../factory/migrations");
+    const git = await drizzleRepo();
+    // Branch: schema change, carry a migration, then delete it — net-zero drizzle/ vs fork, but history touched it.
+    const a = await git.worktree("card/a-color");
+    addColumn(a, "color");
+    await git.commitAll(a, "color");
+    await generateMigration(a, { name: "carried" });
+    await git.commitAll(a, "carry migration");
+    expect(await git.revert(a, "drizzle/")).toContain("drizzle/0001_carried.sql");
+    await git.commitAll(a, "drop migration");
+    const fork = await sh(a, "git", "merge-base", "HEAD", "main");
+    expect(await sh(a, "git", "diff", "--name-only", fork, "--", "drizzle")).toBe("");
+    // Main moves on with its own migration; replaying the branch's intermediate drizzle commits would conflict on the journal.
+    addColumn(r.dir, "size", "note: text()");
+    await generateMigration(r.dir, { name: "on_main" });
+    await sh(r.dir, "git", "add", "-A");
+    await commit(r.dir, "size on main");
+
+    const result = await mergeCard("card/a-color", { repo: r.dir, base: "main", git, check: async () => ({ ok: true, output: "" }) });
+    expect(result.migrations).toEqual(["drizzle/0002_a_color.sql"]);
+    expect(result.dropped).toContain("drizzle/0001_carried.sql");
+    expect(sqlFiles(r.dir)).toEqual(["0000_init.sql", "0001_on_main.sql", "0002_a_color.sql"]);
+    expect(await sh(r.dir, "git", "status", "--porcelain")).toBe("");
   }, 60_000);
 
   test("checks see the card's pending migration without leaving it in the worktree", async () => {
