@@ -15,6 +15,12 @@ coverage/
 .env.*
 !.env.example
 
+# Vite production build. The app host builds this; it is not source.
+public/
+
+# Local PGlite data when previewing without Postgres
+.pglite/
+
 # Local runtime data
 # Factory state: AmberCop incidents, preview registry and logs
 .factory/
@@ -31,10 +37,6 @@ playwright-report/
 Thumbs.db
 .idea/
 *.swp
-
-# Challenge data: provided separately, never committed
-fixtures/catalog/products.csv
-fixtures/quotations/quotation_*.xlsx
 
 # Files set aside for deletion
 _to_delete/

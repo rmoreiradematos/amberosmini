@@ -3,6 +3,8 @@ import { sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { serve } from "inngest/hono";
 import { z } from "zod";
+import { requireIdentity } from "../cursor/identity";
+import { callerContext, chargeWorkflow } from "./ai/budget";
 import { db } from "./db/client";
 import { inngest } from "./inngest/client";
 import { functions } from "./inngest/functions";
@@ -29,6 +31,7 @@ export function createApp() {
       return c.json({ ok: true });
     })
     .post("/system/ping", async (c) => {
+      chargeWorkflow("ping");
       const { ids } = await inngest.send({ name: "system/ping", data: {} });
       return c.json({ eventId: ids[0] }, 202);
     })
@@ -50,7 +53,7 @@ export function createApp() {
         return c.json(await quotes.createFromXlsx(file.name, bytes), 201);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (message.includes(".xlsx") || message.includes("5 MB")) return c.json({ error: message }, 400);
+        if (message.includes(".xlsx") || message.includes("5 MB") || message.includes("size cap")) return c.json({ error: message }, 400);
         throw err;
       }
     })
@@ -89,10 +92,11 @@ export function createApp() {
     })
     .post("/quotations/:id/start-negotiation", async (c) => {
       try {
+        chargeWorkflow("negotiation");
         return c.json(await quotes.startNegotiation(c.req.param("id")), 202);
       } catch (err) {
         const status = (err as { status?: number }).status;
-        if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+        if (status === 404 || status === 400 || status === 429 || status === 503) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
         throw err;
       }
     })
@@ -106,10 +110,18 @@ export function createApp() {
     })
     .post("/negotiations", zValidator("json", negotiation.CreateNegotiationBodySchema), async (c) => {
       const body = c.req.valid("json");
-      return c.json(await negotiation.create({ baseline: body.baseline, guidanceNote: body.guidanceNote, quotationId: body.quotationId }), 202);
+      try {
+        chargeWorkflow("negotiation");
+        return c.json(await negotiation.create({ baseline: body.baseline, guidanceNote: body.guidanceNote, quotationId: body.quotationId }), 202);
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 429 || status === 503) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+        throw err;
+      }
     })
     .post("/negotiations/:id/capacity", zValidator("json", negotiation.CapacityChangeBodySchema), async (c) => {
       try {
+        chargeWorkflow("capacity");
         return c.json(
           await negotiation.reportCapacityChange({
             negotiationId: c.req.param("id"),
@@ -121,6 +133,7 @@ export function createApp() {
       } catch (err) {
         const status = (err as { status?: number }).status;
         if (status === 404) return c.json({ error: "negotiation not found" }, 404);
+        if (status === 429 || status === 503) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
         throw err;
       }
     })
@@ -182,10 +195,23 @@ export function createApp() {
       return c.body(new Uint8Array(tablePdf(f.name.replace(/\.csv$/, ""), `${rows.length} rows`, columns, rows)));
     });
 
-  return new Hono()
+  const app = new Hono();
+  app.use("*", async (c, next) => {
+    const identity = await requireIdentity(c.req.raw);
+    if (identity instanceof Response) return identity;
+    c.header("cache-control", "private, no-store");
+    return callerContext.run(identity.sub, () => next());
+  });
+  return app
     .on(["GET", "POST", "PUT"], "/api/inngest", serve({ client: inngest, functions }))
     .route("/api", api)
-    .onError((err, c) => c.json({ error: err.message }, 500));
+    .onError((err, c) => {
+      const message = err instanceof Error ? err.message : "Request failed";
+      const safe = /postgres:\/\/|GOOGLE_|API_KEY|api[_-]?key|secret|password|Bearer |AIza/i.test(message) ? "Request failed" : message.slice(0, 500);
+      const status = (err as { status?: number }).status;
+      const code = status === 429 || status === 503 ? status : 500;
+      return c.json({ error: safe }, code);
+    });
 }
 
 export type AppType = ReturnType<typeof createApp>;

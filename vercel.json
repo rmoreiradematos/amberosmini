@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "hono",
+  "installCommand": "bun install",
+  "buildCommand": "bun run build",
+  "functions": {
+    "src/index.ts": {
+      "maxDuration": 60,
+      "includeFiles": "drizzle/**"
+    }
+  }
+}

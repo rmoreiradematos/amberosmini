@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gte, inArray, isNull } from "drizzle-orm";
 import { db } from "../../db/client";
-import { sendEvent } from "../../inngest/client";
+import { inngestWorkflowAvailable, sendEvent } from "../../inngest/client";
 import * as negotiation from "../negotiation";
 import * as suppliers from "../suppliers";
 import {
@@ -87,6 +87,7 @@ async function forNegotiation(negotiationId: string): Promise<PurchaseOrder[]> {
 
 /** Flush unsent outbox rows as po/created events (post-commit). */
 async function flushOutbox(): Promise<void> {
+  if (!inngestWorkflowAvailable()) return;
   const pending = await db().select().from(poOutbox).where(isNull(poOutbox.sentAt)).orderBy(asc(poOutbox.createdAt));
   for (const row of pending) {
     await sendEvent({

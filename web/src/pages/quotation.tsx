@@ -154,6 +154,10 @@ export function QuotationPage() {
         </div>
       )}
 
+      <p className="mb-4 max-w-[720px] text-[13px] text-muted">
+        The negotiation workflow needs Inngest. Upload, catalog match, and this review work without it.
+      </p>
+
       <label className="mb-6 block">
         <div className="mb-1.5 text-[12.5px] font-medium text-muted">Guidance for negotiation</div>
         <textarea
