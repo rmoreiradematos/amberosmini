@@ -5,3 +5,4 @@ export * from "../modules/assistant/schema";
 export * from "../modules/quotes/schema";
 export * from "../modules/negotiation/schema";
 export * from "../modules/purchasing/schema";
+export * from "../modules/inbox/schema";

@@ -1,6 +1,7 @@
 import { asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { sendEvent } from "../../inngest/client";
+import * as inbox from "../inbox";
 import type { BaselineLine, Offer } from "./offer";
 import type { SupplierId } from "./personas";
 import { negotiationMessages, negotiationOffers, negotiations, type NegotiationStatus, type Speaker } from "./schema";
@@ -149,6 +150,9 @@ export async function setStatus(negotiationId: string, status: NegotiationStatus
     .update(negotiations)
     .set({ status, updatedAt: new Date() })
     .where(eq(negotiations.id, negotiationId));
+  if (status === "completed") {
+    await inbox.raise({ title: "Negotiation finished", module: "negotiations", recordId: negotiationId });
+  }
 }
 
 /**

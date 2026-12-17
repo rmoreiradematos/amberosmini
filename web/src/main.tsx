@@ -1,11 +1,12 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Link, Outlet, RouterProvider, createRootRoute, createRoute, createRouter, useRouterState } from "@tanstack/react-router";
-import { Box, Factory, FilePlus2, FileText, Handshake, MessageSquare, PanelLeftClose, PanelLeftOpen, Search, type LucideIcon } from "lucide-react";
+import { Box, Factory, FilePlus2, FileText, Handshake, Inbox, MessageSquare, PanelLeftClose, PanelLeftOpen, Search, type LucideIcon } from "lucide-react";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CommandPalette } from "./components/command-palette";
 import { queryClient, useApi } from "./lib";
 import { AskPage } from "./pages/ask";
+import { InboxPage } from "./pages/inbox";
 import { NegotiationPage } from "./pages/negotiation";
 import { NegotiationsPage } from "./pages/negotiations";
 import { ProductsPage } from "./pages/products";
@@ -18,8 +19,8 @@ import "./styles.css";
 import { ConfirmProvider, cx } from "./ui";
 
 const NAV: { to: string; label: string; icon: LucideIcon }[] = [
+  { to: "/inbox", label: "Inbox", icon: Inbox },
   { to: "/", label: "Quotations", icon: FilePlus2 },
-
   { to: "/negotiations", label: "Negotiations", icon: Handshake },
   { to: "/purchase-orders", label: "Purchase orders", icon: FileText },
   { to: "/products", label: "Products", icon: Box },
@@ -144,6 +145,7 @@ const page = <P extends string>(path: P, component: () => React.ReactElement | n
 const text = (s: Record<string, unknown>, key: string) => (typeof s[key] === "string" ? (s[key] as string) : undefined);
 
 const routeTree = root.addChildren([
+  page("/inbox", InboxPage),
   page("/", QuotationsPage),
   createRoute({ getParentRoute: () => root, path: "/quotations/$id", component: QuotationPage }),
   page("/negotiations", NegotiationsPage),

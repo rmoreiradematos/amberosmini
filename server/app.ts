@@ -8,6 +8,7 @@ import { inngest } from "./inngest/client";
 import { functions } from "./inngest/functions";
 import * as assistant from "./modules/assistant";
 import * as catalog from "./modules/catalog";
+import * as inbox from "./modules/inbox";
 import * as negotiation from "./modules/negotiation";
 import * as purchasing from "./modules/purchasing";
 import * as quotes from "./modules/quotes";
@@ -146,6 +147,18 @@ export function createApp() {
       const po = await purchasing.get(c.req.param("id"));
       if (!po) return c.json({ error: "purchase order not found" }, 404);
       return c.json(po);
+    })
+
+    // Inbox: decisions raised against a record
+    .get("/inbox", async (c) => c.json(await inbox.listGrouped()))
+    .post("/inbox/:id/done", async (c) => {
+      try {
+        return c.json(await inbox.markDone(c.req.param("id")));
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 404) return c.json({ error: "inbox item not found" }, 404);
+        throw err;
+      }
     })
 
     // ⌘K

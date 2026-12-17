@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNull } from "drizzle-orm";
 import { db } from "../../db/client";
 import { sendEvent } from "../../inngest/client";
+import * as inbox from "../inbox";
 import * as negotiation from "../negotiation";
 import * as suppliers from "../suppliers";
 import {
@@ -200,6 +201,7 @@ export async function convert(negotiationId: string, idempotencyKey: string): Pr
         supplierId: award.supplierId,
         createdAt: now,
       });
+      await inbox.raise({ title: "Order issued", module: "orders", recordId: poId }, tx);
       createdIds.push(poId);
       createdRows.push(row);
     }
