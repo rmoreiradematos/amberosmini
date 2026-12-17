@@ -165,7 +165,9 @@ export async function lockRow(
     where id = ${negotiationId}
     for update
   `);
-  const rows = (result as unknown as { rows: Array<{ id: string; status: NegotiationStatus; guidanceNote: string }> }).rows;
+  // PGlite returns `{ rows }`; postgres-js (drizzle) returns the row array itself.
+  type Locked = { id: string; status: NegotiationStatus; guidanceNote: string };
+  const rows = (Array.isArray(result) ? result : (result as { rows: Locked[] }).rows) as Locked[];
   return rows[0] ?? null;
 }
 

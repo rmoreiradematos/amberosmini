@@ -50,17 +50,15 @@ test("upload → resolve → negotiate → curveball → convert to PO → PO li
   // Transcript should record the curveball
   await expect(page.getByText(/curveball/i).first()).toBeVisible({ timeout: 60_000 });
 
-  // Accept recommendation → Convert to PO
+  // Accept recommendation → Convert to PO (status must be completed after curveball)
+  await expect(page.getByText(/^completed$/i)).toBeVisible({ timeout: 120_000 });
   const convert = page.getByRole("button", { name: /convert to po/i });
-  await expect(convert).toBeVisible({ timeout: 120_000 });
+  await expect(convert).toBeVisible({ timeout: 30_000 });
   await convert.click();
 
   // Lands on a PO detail (or the list); then open the PO list
-  await expect(page).toHaveURL(/\/purchase-orders/, { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/purchase-orders/, { timeout: 60_000 });
   await page.goto("/purchase-orders");
   await expect(page.getByRole("heading", { name: /purchase orders/i })).toBeVisible();
-  await expect(page.getByRole("link", { name: /…$/ }).or(page.locator("table tbody tr").first())).toBeVisible({
-    timeout: 15_000,
-  });
-  await expect(page.locator("table tbody tr").first()).toBeVisible();
+  await expect(page.locator("table tbody tr").first()).toBeVisible({ timeout: 15_000 });
 });
