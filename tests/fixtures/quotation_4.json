@@ -1,0 +1,240 @@
+{
+  "supplier": "Prestige Manufacturing Co., Ltd.",
+  "currency": "USD",
+  "lines": [
+    {
+      "rawSku": "AT008-ICB-L",
+      "description": "Performance Base Layer Tee",
+      "tiers": [
+        {
+          "minQty": 45,
+          "unitPrice": 1000
+        }
+      ]
+    },
+    {
+      "rawSku": "ABC007-SRD-XS",
+      "description": "Packable Rain Cap",
+      "tiers": [
+        {
+          "minQty": 78.5,
+          "unitPrice": 350
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP010-SRD-28-26",
+      "description": "Backcountry Insulated Pant",
+      "tiers": [
+        {
+          "minQty": 6.25,
+          "unitPrice": 5000
+        }
+      ]
+    },
+    {
+      "rawSku": "AK004-LGR-L",
+      "description": "Ribbed Rollneck",
+      "tiers": [
+        {
+          "minQty": 22.9,
+          "unitPrice": 800
+        }
+      ]
+    },
+    {
+      "rawSku": "OB006-ICB-S",
+      "description": "Youth Thermo Zip",
+      "tiers": [
+        {
+          "minQty": 115,
+          "unitPrice": 400
+        }
+      ]
+    },
+    {
+      "rawSku": "ESA003-GLW-XL",
+      "description": "Axis",
+      "tiers": [
+        {
+          "minQty": 18.75,
+          "unitPrice": 6000
+        }
+      ]
+    },
+    {
+      "rawSku": "FSA023-LGR-L",
+      "description": "Traverse M",
+      "tiers": [
+        {
+          "minQty": 35.5,
+          "unitPrice": 700
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP022-ICB-32-24",
+      "description": "Cargo Recon Pant",
+      "tiers": [
+        {
+          "minQty": 28,
+          "unitPrice": 1500
+        }
+      ]
+    },
+    {
+      "rawSku": "ABC011-SLT-XL",
+      "description": "Aero Vent Cap",
+      "tiers": [
+        {
+          "minQty": 95,
+          "unitPrice": 450
+        }
+      ]
+    },
+    {
+      "rawSku": "AP010-DWD-36-30",
+      "description": "Lumen Fleece-Lined Pant",
+      "tiers": [
+        {
+          "minQty": 19.99,
+          "unitPrice": 1200
+        }
+      ]
+    },
+    {
+      "rawSku": "PHS005-OBS-XS",
+      "description": "Strata",
+      "tiers": [
+        {
+          "minQty": 32,
+          "unitPrice": 200
+        }
+      ]
+    },
+    {
+      "rawSku": "ABC025-GLW-XS",
+      "description": "Packable Softcap",
+      "tiers": [
+        {
+          "minQty": 65,
+          "unitPrice": 500
+        }
+      ]
+    },
+    {
+      "rawSku": "ML009-SLT-M",
+      "description": "Nitra Mini",
+      "tiers": [
+        {
+          "minQty": 14.5,
+          "unitPrice": 1500
+        }
+      ]
+    },
+    {
+      "rawSku": "PWE017-GLW-M",
+      "description": "Alpine Elbow Sleeve",
+      "tiers": [
+        {
+          "minQty": 55,
+          "unitPrice": 300
+        }
+      ]
+    },
+    {
+      "rawSku": "ABC028-EOR-M",
+      "description": "Shield Visor Cap",
+      "tiers": [
+        {
+          "minQty": 38,
+          "unitPrice": 600
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP009-SRD-30-30",
+      "description": "Powder Shell Pant",
+      "tiers": [
+        {
+          "minQty": 9.5,
+          "unitPrice": 2000
+        }
+      ]
+    },
+    {
+      "rawSku": "MH010-GLW-S",
+      "description": "Rescue Tech",
+      "tiers": [
+        {
+          "minQty": 17,
+          "unitPrice": 5000
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP005-SRD-28-26",
+      "description": "Traverse Shell Pant",
+      "tiers": [
+        {
+          "minQty": 25.5,
+          "unitPrice": 900
+        }
+      ]
+    },
+    {
+      "rawSku": "MAP005-SLT-S",
+      "description": "Hybrid Speed Probe",
+      "tiers": [
+        {
+          "minQty": 85,
+          "unitPrice": 350
+        }
+      ]
+    },
+    {
+      "rawSku": "OPB018-BAS-M",
+      "description": "Kids Recycled Shell Bib",
+      "tiers": [
+        {
+          "minQty": 16,
+          "unitPrice": 1500
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP010-SRD-36-26",
+      "description": "Backcountry Insulated Pant",
+      "tiers": [
+        {
+          "minQty": 15,
+          "unitPrice": 1000
+        }
+      ]
+    },
+    {
+      "rawSku": "EKF010-EOR-M",
+      "description": "Nomad 106",
+      "tiers": [
+        {
+          "minQty": 30,
+          "unitPrice": 750
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP012-GLW-28-28",
+      "description": "Insulated Alpine Pant",
+      "tiers": [
+        {
+          "minQty": 12.5,
+          "unitPrice": 1200
+        }
+      ]
+    }
+  ],
+  "terms": {
+    "leadTimeDays": 60
+  },
+  "issues": []
+}

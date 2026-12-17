@@ -1,0 +1,353 @@
+{
+  "supplier": "Prestige Manufacturing Co., Ltd.",
+  "currency": "USD",
+  "lines": [
+    {
+      "rawSku": "OPP017-LGR-28-28",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 45,
+          "discountPct": 5
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 45,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "AP004-GLW-28",
+      "tiers": [
+        {
+          "minQty": 350,
+          "unitPrice": 78.5,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 78.5,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "AT006-DWD-L",
+      "tiers": [
+        {
+          "minQty": 5000,
+          "unitPrice": 6.25,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP030-DWD-32-28",
+      "tiers": [
+        {
+          "minQty": 800,
+          "unitPrice": 22.9,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 22.9,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "MM016-FNV-S",
+      "tiers": [
+        {
+          "minQty": 400,
+          "unitPrice": 115,
+          "discountPct": 8
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 115,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "EKA010-SLT-S",
+      "tiers": [
+        {
+          "minQty": 5000,
+          "unitPrice": 18.75,
+          "discountPct": 10
+        },
+        {
+          "minQty": 6000,
+          "unitPrice": 18.75,
+          "discountPct": 15
+        }
+      ]
+    },
+    {
+      "rawSku": "PWE016-lCB-L",
+      "tiers": [
+        {
+          "minQty": 700,
+          "unitPrice": 35.5,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 35.5,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "ESA007-SLT-XL",
+      "tiers": [
+        {
+          "minQty": 1500,
+          "unitPrice": 28,
+          "discountPct": 5
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 28,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "AP002-EOR-28-28",
+      "tiers": [
+        {
+          "minQty": 450,
+          "unitPrice": 95,
+          "discountPct": 10
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 95,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "OB002-LGR-L",
+      "tiers": [
+        {
+          "minQty": 1200,
+          "unitPrice": 19.99,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 19.99,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP015-BAS-30-30",
+      "tiers": [
+        {
+          "minQty": 200,
+          "unitPrice": 32,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 32,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "FKA015-GLW-S",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 65,
+          "discountPct": 12
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 65,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP016-FNV-36-26",
+      "tiers": [
+        {
+          "minQty": 1500,
+          "unitPrice": 14.5,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 14.5,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "MB013-0BS-XL",
+      "tiers": [
+        {
+          "minQty": 300,
+          "unitPrice": 55,
+          "discountPct": 5
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 55,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "AQ009-0BS-XS",
+      "tiers": [
+        {
+          "minQty": 600,
+          "unitPrice": 38,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 38,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP005-SRD-34-30",
+      "tiers": [
+        {
+          "minQty": 2000,
+          "unitPrice": 9.5,
+          "discountPct": 10
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 9.5,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "MM025-GLW-L",
+      "tiers": [
+        {
+          "minQty": 5000,
+          "unitPrice": 17,
+          "discountPct": 18
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP022-LGR-30-26",
+      "tiers": [
+        {
+          "minQty": 900,
+          "unitPrice": 25.5,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 25.5,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP025-DWD-34-26",
+      "tiers": [
+        {
+          "minQty": 350,
+          "unitPrice": 85,
+          "discountPct": 15
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 85,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "MM019-ICB-M",
+      "tiers": [
+        {
+          "minQty": 1500,
+          "unitPrice": 16,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 16,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP015-BAS-28-26",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 15,
+          "discountPct": 10
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 15,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "ESA010-EOR-XL",
+      "tiers": [
+        {
+          "minQty": 750,
+          "unitPrice": 30,
+          "discountPct": 0
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 30,
+          "discountPct": 10
+        }
+      ]
+    },
+    {
+      "rawSku": "MH01O-OBS-M",
+      "tiers": [
+        {
+          "minQty": 1200,
+          "unitPrice": 12.5,
+          "discountPct": 5
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 12.5,
+          "discountPct": 10
+        }
+      ]
+    }
+  ],
+  "terms": {
+    "payment": "40/60",
+    "leadTimeDays": 60
+  },
+  "issues": [
+    {
+      "kind": "conflicting-tier",
+      "sheet": "Quote 2",
+      "cell": "B25",
+      "message": "MM025-GLW-L at 5000 units is quoted twice: 17 less 18% and 17 less 10% here. The first was kept."
+    }
+  ]
+}

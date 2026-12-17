@@ -1,0 +1,332 @@
+{
+  "currency": "USD",
+  "lines": [
+    {
+      "rawSku": "OB006-ICB-S",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 49
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 45
+        }
+      ]
+    },
+    {
+      "rawSku": "ESA003-FNV-L",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 60
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 55
+        }
+      ]
+    },
+    {
+      "rawSku": "ABC009-FNV-XL",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 25
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 20
+        }
+      ]
+    },
+    {
+      "rawSku": "MC026-FNV-S",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 120
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 110
+        }
+      ]
+    },
+    {
+      "rawSku": "EKA03-GLW-M",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 50
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 40
+        }
+      ]
+    },
+    {
+      "rawSku": "OB002-SRD-L",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 50
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 40
+        }
+      ]
+    },
+    {
+      "rawSku": "PHS003-DWD-L",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 50
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 40
+        }
+      ]
+    },
+    {
+      "rawSku": "FSA010-EOR-L",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 75
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 65
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP010-SRD-36-30",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 21
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 17
+        }
+      ]
+    },
+    {
+      "rawSku": "MB018-GLW-XS",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 75
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 70
+        }
+      ]
+    },
+    {
+      "rawSku": "0PP027-FNV-28-30",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 45
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 40
+        }
+      ]
+    },
+    {
+      "rawSku": "FSA012-FNV-M",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 65
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 60
+        }
+      ]
+    },
+    {
+      "rawSku": "OJ3008-SRD-XL",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 60
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP012-OBS-32-28",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 15
+        }
+      ]
+    },
+    {
+      "rawSku": "AP001-DWD-30-24",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 90
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 70
+        }
+      ]
+    },
+    {
+      "rawSku": "MBOO2-LGR-S",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 60
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 40
+        }
+      ]
+    },
+    {
+      "rawSku": "MC013-LGR-S",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 35
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 30
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP002-ICB-28-28",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 20
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 18
+        }
+      ]
+    },
+    {
+      "rawSku": "OGG013-ICB-L",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 85
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 80
+        }
+      ]
+    },
+    {
+      "rawSku": "ML011-FNV-M",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 150
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 130
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP005-OBS-36-26",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 25
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 22
+        }
+      ]
+    },
+    {
+      "rawSku": "PWW17-GLW-XS",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 30
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 27
+        }
+      ]
+    },
+    {
+      "rawSku": "PHS8-SLT-S",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 35
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 33
+        }
+      ]
+    },
+    {
+      "rawSku": "0PP014-FNV-36-28",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 70
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 65
+        }
+      ]
+    },
+    {
+      "rawSku": "PWW106-OBS-L",
+      "tiers": [
+        {
+          "minQty": 1000,
+          "unitPrice": 39
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 35
+        }
+      ]
+    }
+  ],
+  "terms": {
+    "payment": "30/70",
+    "leadTimeDays": 90
+  },
+  "issues": [
+    {
+      "kind": "currency-assumed",
+      "message": "The file doesn't say which currency it uses; USD was assumed."
+    }
+  ]
+}

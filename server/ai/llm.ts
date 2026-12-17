@@ -11,12 +11,13 @@ import { resolveModel } from "./models";
 export const llmAvailable = () => env.MODEL_ASSISTANT !== "fake";
 export const llmLabel = () => env.MODEL_ASSISTANT;
 
-function agent(instructions: string) {
-  return new Agent({ id: "assistant", name: "Assistant", instructions, model: resolveModel(env.MODEL_ASSISTANT) });
+function agent(instructions: string, model = env.MODEL_ASSISTANT) {
+  return new Agent({ id: "assistant", name: "Assistant", instructions, model: resolveModel(model) });
 }
 
-export async function generateStructured<T>(opts: { system: string; prompt: string; schema: z.ZodType<T> }): Promise<T> {
-  const res = await agent(opts.system).generate(opts.prompt, { structuredOutput: { schema: opts.schema } });
+/** `model` is a model spec for another role (e.g. env.MODEL_PARSER); it defaults to MODEL_ASSISTANT. */
+export async function generateStructured<T>(opts: { system: string; prompt: string; schema: z.ZodType<T>; model?: string }): Promise<T> {
+  const res = await agent(opts.system, opts.model).generate(opts.prompt, { structuredOutput: { schema: opts.schema } });
   return res.object as T;
 }
 

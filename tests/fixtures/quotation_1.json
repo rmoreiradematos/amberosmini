@@ -1,0 +1,293 @@
+{
+  "supplier": "Thai Textiles",
+  "currency": "USD",
+  "lines": [
+    {
+      "rawSku": "PHS001-OBS-XL",
+      "description": "Contour Jr",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 7.92
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 7
+        }
+      ]
+    },
+    {
+      "rawSku": "PHS001-OBS-L",
+      "description": "Contour Jr",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 10.49
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 9.5
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP029-ICB-36-26",
+      "description": "Summit Light Insulated Pant",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 9.93
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 9
+        }
+      ]
+    },
+    {
+      "rawSku": "ML013-ICB-M",
+      "description": "Vector Hybrid",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 8.45
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 8
+        }
+      ]
+    },
+    {
+      "rawSku": "MC004-SRD-XS",
+      "description": "Mini Keylock",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 9.57
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 9
+        }
+      ]
+    },
+    {
+      "rawSku": "OPB027-DWD-XL",
+      "description": "Summit Insulated Bib",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 9.22
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 9
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP031-ICB-36-30",
+      "description": "Race Stretch Pant",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 7.93
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 7.5
+        }
+      ]
+    },
+    {
+      "rawSku": "FSA006-SRD-L",
+      "description": "Traverse ST",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 7.68
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 7
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP015-BAS-32-24",
+      "description": "Junior Shell Pant",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 8.51
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 8
+        }
+      ]
+    },
+    {
+      "rawSku": "FSA009-LGR-L",
+      "description": "Axis HF",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 9.92
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 9
+        }
+      ]
+    },
+    {
+      "rawSku": "EBK010-LGR-L",
+      "description": "Kid Glide Jr",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 8.57
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 8
+        }
+      ]
+    },
+    {
+      "rawSku": "OGG007-DWD-XL",
+      "description": "Liner Glove",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 9.08
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 8.5
+        }
+      ]
+    },
+    {
+      "rawSku": "PHK016-SRD-XL",
+      "description": "Edge Hybrid",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 8.32
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 8
+        }
+      ]
+    },
+    {
+      "rawSku": "OGG018-LGR-XS",
+      "description": "Hybrid Shell Glove",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 7.56
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 7
+        }
+      ]
+    },
+    {
+      "rawSku": "AP005-LGR-30-24",
+      "description": "Echo Thermal Legging",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 9.64
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 9
+        }
+      ]
+    },
+    {
+      "rawSku": "MC004-SLT-XL",
+      "description": "Mini Keylock",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 8.98
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 8
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP011-EOR-32-28",
+      "description": "Core Insulated Pant",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 8.91
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 8
+        }
+      ]
+    },
+    {
+      "rawSku": "OPP029-LGR-32-28",
+      "description": "Summit Light Insulated Pant",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 7.69
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 7
+        }
+      ]
+    },
+    {
+      "rawSku": "FWI002-BAS-XS",
+      "description": "Ridge Trek",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 7.6
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 7
+        }
+      ]
+    },
+    {
+      "rawSku": "EKF004-FNV-S",
+      "description": "Carbon Ridge 116",
+      "tiers": [
+        {
+          "minQty": 500,
+          "unitPrice": 8.33
+        },
+        {
+          "minQty": 5000,
+          "unitPrice": 7.5
+        }
+      ]
+    }
+  ],
+  "terms": {},
+  "issues": [
+    {
+      "kind": "currency-assumed",
+      "message": "The file doesn't say which currency it uses; USD was assumed."
+    }
+  ]
+}
