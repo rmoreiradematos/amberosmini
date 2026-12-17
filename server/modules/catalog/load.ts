@@ -2,18 +2,25 @@ import { sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { products } from "./schema";
 
+export type CatalogRow = { brand: string; sku: string; name: string | null; color: string };
+
+/** Parses the catalog CSV (brand,sku,name,color) without touching the database. */
+export function parseCatalogCsv(text: string): CatalogRow[] {
+  const [header, ...lines] = text.trim().split(/\r?\n/);
+  if (header !== "brand,sku,name,color") throw new Error(`Unexpected catalog header: ${header}`);
+  return lines.map((line) => {
+    const [brand, sku, name, color] = line.split(",");
+    if (!brand || !sku || !color || name === undefined) throw new Error(`Malformed catalog line: ${line}`);
+    return { brand, sku, name: name || null, color };
+  });
+}
+
 /**
  * Loads the catalog CSV (brand,sku,name,color). The source has 130 malformed
  * rows with no name: kept as they are, never invented. Safe to run again.
  */
 export async function loadCatalogCsv(text: string) {
-  const [header, ...lines] = text.trim().split(/\r?\n/);
-  if (header !== "brand,sku,name,color") throw new Error(`Unexpected catalog header: ${header}`);
-  const rows = lines.map((line) => {
-    const [brand, sku, name, color] = line.split(",");
-    if (!brand || !sku || !color || name === undefined) throw new Error(`Malformed catalog line: ${line}`);
-    return { brand, sku, name: name || null, color };
-  });
+  const rows = parseCatalogCsv(text);
   for (let i = 0; i < rows.length; i += 1000) {
     await db()
       .insert(products)
