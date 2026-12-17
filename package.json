@@ -10,6 +10,7 @@
     "build": "vite build --config web/vite.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test tests",
+    "eval": "bun scripts/eval.ts",
     "check:migrations": "bun scripts/check-migrations.ts",
     "db:drift": "bun scripts/db-drift.ts",
     "check": "bun run typecheck && bun run check:migrations && bun run db:drift && bun run test",

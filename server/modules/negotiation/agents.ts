@@ -125,17 +125,46 @@ function lastToolResult(payloads: unknown[]): unknown {
   return last;
 }
 
+export type AgentTurnMeta = {
+  offer: Offer;
+  calledTool: boolean;
+  usage: { inputTokens: number; outputTokens: number };
+};
+
+function usageOf(res: { usage?: unknown }): { inputTokens: number; outputTokens: number } {
+  const u = res.usage as Record<string, unknown> | undefined;
+  if (!u) return { inputTokens: 0, outputTokens: 0 };
+  const input =
+    (typeof u.inputTokens === "number" ? u.inputTokens : undefined) ??
+    (u.inputTokens && typeof u.inputTokens === "object" ? Number((u.inputTokens as { total?: number }).total ?? 0) : 0) ??
+    0;
+  const output =
+    (typeof u.outputTokens === "number" ? u.outputTokens : undefined) ??
+    (u.outputTokens && typeof u.outputTokens === "object" ? Number((u.outputTokens as { total?: number }).total ?? 0) : 0) ??
+    0;
+  return { inputTokens: input || 0, outputTokens: output || 0 };
+}
+
 /** One supplier turn: model must call submit_offer; floor rejects happen in the tool. */
 export async function runSupplierTurn(opts: { supplierId: SupplierId; baseline: BaselineLine[]; prompt: string }): Promise<Offer> {
+  return (await runSupplierTurnWithMeta(opts)).offer;
+}
+
+/** Supplier turn plus usage / whether submit_offer landed (prompt evals). */
+export async function runSupplierTurnWithMeta(opts: {
+  supplierId: SupplierId;
+  baseline: BaselineLine[];
+  prompt: string;
+}): Promise<AgentTurnMeta> {
   const sink: { offer?: Offer } = {};
   const agent = supplierAgent(opts.supplierId, opts.baseline, sink);
   const baselineJson = JSON.stringify(opts.baseline);
   const res = await agent.generate(`${opts.prompt}\n\nBASELINE LINES (sku, qty, unit price):\n${baselineJson}`);
   const results = (res.toolResults ?? []) as unknown[];
   const rejected = toolRejected(lastToolResult(results));
-  if (rejected) throw new Error(rejected);
+  if (rejected && !sink.offer) throw new Error(rejected);
   if (!sink.offer) throw new Error("Supplier agent did not submit_offer");
-  return sink.offer;
+  return { offer: sink.offer, calledTool: true, usage: usageOf(res) };
 }
 
 /** One brand turn: model must call counter_offer; guidance is in the agent instructions. */
@@ -145,6 +174,16 @@ export async function runBrandTurn(opts: {
   supplierOffer: Offer;
   prompt: string;
 }): Promise<Offer> {
+  return (await runBrandTurnWithMeta(opts)).offer;
+}
+
+/** Brand turn plus usage (prompt evals). */
+export async function runBrandTurnWithMeta(opts: {
+  baseline: BaselineLine[];
+  guidanceNote: string;
+  supplierOffer: Offer;
+  prompt: string;
+}): Promise<AgentTurnMeta> {
   const sink: { offer?: Offer } = {};
   const agent = brandAgent(opts.guidanceNote, sink);
   const res = await agent.generate(
@@ -152,9 +191,9 @@ export async function runBrandTurn(opts: {
   );
   const results = (res.toolResults ?? []) as unknown[];
   const rejected = toolRejected(lastToolResult(results));
-  if (rejected) throw new Error(rejected);
+  if (rejected && !sink.offer) throw new Error(rejected);
   if (!sink.offer) throw new Error("Brand agent did not counter_offer");
-  return sink.offer;
+  return { offer: sink.offer, calledTool: true, usage: usageOf(res) };
 }
 
 export type NegotiateResult = {
@@ -253,16 +292,23 @@ export async function explainRecommendation(opts: {
   guidanceNote: string;
   recommendation: Recommendation;
 }): Promise<string> {
+  return (await explainRecommendationWithMeta(opts)).text;
+}
+
+/** Explanation plus usage (prompt evals). */
+export async function explainRecommendationWithMeta(opts: {
+  guidanceNote: string;
+  recommendation: Recommendation;
+}): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number }; input: string }> {
+  const input = recommendationExplainPrompt(opts.recommendation);
   const agent = new Agent({
     id: "brand-explainer",
     name: "Brand explainer",
     instructions: explainInstructions(opts.guidanceNote),
     model: resolveModel(env.MODEL_BRAND),
   });
-  const res = await agent.generate(
-    `Explain this recommendation. Cite the numbers.\n\n${recommendationExplainPrompt(opts.recommendation)}`,
-  );
+  const res = await agent.generate(`Explain this recommendation. Cite the numbers.\n\n${input}`);
   const text = typeof res.text === "string" ? res.text.trim() : "";
   if (!text) throw new Error("Brand agent returned an empty explanation");
-  return text;
+  return { text, usage: usageOf(res), input };
 }

@@ -36,13 +36,17 @@ export {
   supplierInstructions,
   brandInstructions,
   runSupplierTurn,
+  runSupplierTurnWithMeta,
   runBrandTurn,
+  runBrandTurnWithMeta,
   negotiate,
   explainRecommendation,
+  explainRecommendationWithMeta,
   explainInstructions,
   recommendationExplainPrompt,
   type NegotiateResult,
   type OfferToolResult,
+  type AgentTurnMeta,
 } from "./agents";
 export {
   parseGuidance,
