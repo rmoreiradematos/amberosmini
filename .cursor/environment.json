@@ -1,0 +1,10 @@
+{
+  "install": "bun install",
+  "start": "sudo service docker start || true; bun run db:up && bun run seed",
+  "terminals": [
+    {
+      "name": "app",
+      "command": "MODEL_BRAND=anthropic/claude-sonnet-5-5 MODEL_SUPPLIER=anthropic/claude-haiku-5-5 MODEL_PARSER=anthropic/claude-haiku-5-5 MODEL_ASSISTANT=anthropic/claude-haiku-5-5 bun dev"
+    }
+  ]
+}
