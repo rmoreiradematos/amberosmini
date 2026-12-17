@@ -1,13 +1,18 @@
-import { PGlite } from "@electric-sql/pglite";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
-import { migrate as migratePglite } from "drizzle-orm/pglite/migrator";
 import { drizzle as drizzlePostgres } from "drizzle-orm/postgres-js";
 import { migrate as migratePostgres } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import * as schema from "./schema";
 
-const MIGRATIONS = new URL("../../drizzle", import.meta.url).pathname;
+/** Prefer the repo folder so a bundled server still finds the SQL files. */
+function migrationsFolder(): string {
+  const fromCwd = join(process.cwd(), "drizzle");
+  if (existsSync(fromCwd)) return fromCwd;
+  return fileURLToPath(new URL("../../drizzle", import.meta.url));
+}
 
 export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
 
@@ -17,13 +22,22 @@ export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
  * Both run the same migrations.
  */
 export async function connect(url: string): Promise<Db> {
-  if (url.startsWith("pglite://")) {
-    const db = drizzlePglite(new PGlite(), { schema });
-    await migratePglite(db, { migrationsFolder: MIGRATIONS });
+  const folder = migrationsFolder();
+  if (url.startsWith("pglite:")) {
+    const { PGlite } = await import("@electric-sql/pglite");
+    const { drizzle: drizzlePglite } = await import("drizzle-orm/pglite");
+    const { migrate: migratePglite } = await import("drizzle-orm/pglite/migrator");
+    const path = url.slice("pglite://".length);
+    const dataDir = path === "" || path === "memory" ? undefined : path;
+    const db = drizzlePglite(new PGlite(dataDir), { schema });
+    if (existsSync(folder)) await migratePglite(db, { migrationsFolder: folder });
     return db as unknown as Db;
   }
-  const db = drizzlePostgres(postgres(url, { max: 10, onnotice: () => {} }), { schema });
-  await migratePostgres(db, { migrationsFolder: MIGRATIONS });
+  const unpooled = process.env.DATABASE_URL_UNPOOLED?.trim();
+  const pooled = process.env.DATABASE_URL?.trim();
+  const connectionString = unpooled && pooled && url === pooled ? unpooled : url;
+  const db = drizzlePostgres(postgres(connectionString, { max: 5, prepare: false, onnotice: () => {} }), { schema });
+  if (existsSync(folder)) await migratePostgres(db, { migrationsFolder: folder });
   return db as unknown as Db;
 }
 

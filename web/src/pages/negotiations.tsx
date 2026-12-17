@@ -26,7 +26,7 @@ export function NegotiationsPage() {
   return (
     <Page title="Negotiations">
       <p className="mb-4 max-w-[720px] text-[13px] text-muted">
-        Each run negotiates with all three suppliers. Open a negotiation to watch the live transcript and the current best offer.
+        Each run negotiates with all three suppliers. The negotiation workflow needs Inngest; without it, a reviewed quotation stays saved and supplier agents do not run.
       </p>
       {isLoading && data.length === 0 ? (
         <p className="text-[13px] text-muted">Loading…</p>

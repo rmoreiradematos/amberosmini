@@ -1,4 +1,8 @@
 import { sql } from "drizzle-orm";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { db } from "../../db/client";
 import { products } from "./schema";
 
@@ -30,9 +34,14 @@ export async function loadCatalogCsv(text: string) {
   return rows.length;
 }
 
-/** The challenge catalog. It is gitignored, so a fresh clone has to be given it. */
+/** The challenge catalog, shipped with the app so the host can seed Postgres. */
 export async function readCatalogFixture() {
-  const file = Bun.file(new URL("../../../fixtures/catalog/products.csv", import.meta.url));
-  if (!(await file.exists())) throw new Error("fixtures/catalog/products.csv is missing. The challenge data is not in git: copy products.csv there (see README).");
-  return file.text();
+  const fromCwd = join(process.cwd(), "fixtures/catalog/products.csv");
+  const fromModule = fileURLToPath(new URL("../../../fixtures/catalog/products.csv", import.meta.url));
+  const file = existsSync(fromCwd) ? fromCwd : fromModule;
+  try {
+    return await readFile(file, "utf8");
+  } catch {
+    throw new Error("fixtures/catalog/products.csv is missing. The catalog fixture has to be in the app for seeding.");
+  }
 }
