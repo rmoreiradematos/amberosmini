@@ -15,6 +15,13 @@
       "when": 1797515481242,
       "tag": "0001_quotes_init",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797524577278,
+      "tag": "0002_d089b169_chief_of_staff_and_k_quotations",
+      "breakpoints": true
     }
   ]
 }
