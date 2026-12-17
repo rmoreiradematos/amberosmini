@@ -25,6 +25,14 @@ To Do ─▶ Doing ─▶ worktree + branch card/<id>-<title>
 - **Edited existing tests are flagged on the card** even if the reviewer misses it, because "the agent rewrote the test until it passed" is the classic failure.
 - **The report**, appended to the card's page: the coder's summary, checks, reviewer verdict and nits, changed files, how to review and merge, and the estimated cost.
 
+## Which agent does the work: Claude or Cursor
+
+Each job can use Claude Code, Cursor, or a fallback list: `FACTORY_CODER_AGENT`, `FACTORY_REVIEWER_AGENT`, `FACTORY_SECURITY_AGENT` take `claude`, `cursor`, or e.g. `cursor,claude` (the next one takes over when the first is out of usage, and the first is tried again once it resets; only when all are out does the card pause).
+
+Cursor is now Grok Build: its CLI is `grok` (older installs have `agent`). The factory finds it on the PATH; `CURSOR_BIN` overrides it and `CURSOR_MODEL` picks a model. Log in once in a terminal before using it.
+
+What changes with Cursor: it has no tool allowlist, so a coder on Cursor runs with auto-approve and can run any command in the worktree (the checks, the reviewer and the security review still gate everything). A reviewer on Cursor runs without auto-approve, so it can't apply edits. Keeping the reviewer and the security review on Claude is the safer default: the code is then never approved by the kind of agent that wrote it with fewer limits.
+
 ## Security review (mandatory)
 
 Every change goes through [Cloudflare's security-audit skill](https://github.com/cloudflare/security-audit-skill) in diff review mode before it can become a pull request: the skill builds a packet of its instructions and the change, one Claude Code session with read-only tools (Read, Glob, Grep: no shell, no writes, no network) reviews it, and the skill's own gate decides.

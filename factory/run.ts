@@ -14,7 +14,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { claudeCode } from "./agent";
+import { claudeCode, type Agent } from "./agent";
+import { cursorAgent, withFallback } from "./cursor";
 import { Cop } from "./cop";
 import { githubCli } from "./github";
 import { localGit } from "./git";
@@ -37,6 +38,17 @@ const Config = z.object({
   FACTORY_CODER_MODEL: z.string().default("opus"),
   FACTORY_REVIEWER_MODEL: z.string().default("sonnet"),
   CLAUDE_BIN: z.string().default("claude"),
+  /**
+   * Which agent does each job: "claude", "cursor", or a fallback list like "claude,cursor"
+   * (the next one takes over when the first is out of usage). Cursor's CLI is `grok` since it
+   * became Grok Build; older installs have `agent`.
+   */
+  FACTORY_CODER_AGENT: z.string().default("claude,cursor"),
+  FACTORY_REVIEWER_AGENT: z.string().default("claude"),
+  FACTORY_SECURITY_AGENT: z.string().default("claude"),
+  CURSOR_BIN: z.string().optional(),
+  /** A Cursor model name; empty uses the CLI's default. */
+  CURSOR_MODEL: z.string().optional(),
   FACTORY_PREVIEWS: z.stringbool().default(true),
   FACTORY_OPEN_PR: z.stringbool().default(true),
   FACTORY_REMOTE: z.string().default("origin"),
@@ -81,6 +93,18 @@ const cfg = Config.parse(process.env);
 const hasRemote = Bun.spawnSync(["git", "remote", "get-url", cfg.FACTORY_REMOTE], { cwd: repo }).exitCode === 0;
 const baseRef = cfg.FACTORY_OPEN_PR && hasRemote ? `${cfg.FACTORY_REMOTE}/${cfg.FACTORY_BASE_BRANCH}` : cfg.FACTORY_BASE_BRANCH;
 
+// The agents. Cursor's CLI: CURSOR_BIN, else `grok` (Grok Build), else the older `agent`.
+const cursorBin = cfg.CURSOR_BIN || (Bun.which("grok") ? "grok" : Bun.which("agent") ? "agent" : "grok");
+const agentsLog = (m: string) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`);
+const named: Record<string, Agent> = { claude: claudeCode(cfg.CLAUDE_BIN), cursor: cursorAgent({ bin: cursorBin, model: cfg.CURSOR_MODEL || undefined }) };
+function agentFor(spec: string): Agent {
+  const names = spec.split(",").map((s) => s.trim()).filter(Boolean);
+  for (const n of names) if (!named[n]) throw new Error(`Unknown agent "${n}" in "${spec}": use claude, cursor or a list like claude,cursor`);
+  return names.length === 1 ? named[names[0]!]! : withFallback(names.map((name) => ({ name, agent: named[name]! })), agentsLog);
+}
+
+const coderAgent = agentFor(cfg.FACTORY_CODER_AGENT);
+
 const check: Check = async (dir) => {
   const p = Bun.spawn(["bun", "run", "check"], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, MODEL_BRAND: "fake", MODEL_SUPPLIER: "fake", MODEL_PARSER: "fake", MODEL_ASSISTANT: "fake", INNGEST_DEV: "true" } });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
@@ -120,7 +144,9 @@ const pausedFile = jsonFile<{ cardId?: string; resetsAt?: number }>("paused.json
 
 const deps: Deps = {
   board: notionBoard({ token: cfg.NOTION_TOKEN, database: cfg.NOTION_DATABASE, statusProperty: cfg.NOTION_STATUS_PROPERTY }),
-  agent: claudeCode(cfg.CLAUDE_BIN),
+  agent: coderAgent,
+  coderAgent,
+  reviewerAgent: agentFor(cfg.FACTORY_REVIEWER_AGENT),
   // Cards start from the base branch as it is on GitHub (fetched before each card), not from the local checkout.
   git: localGit(repo, { base: baseRef, remote: cfg.FACTORY_OPEN_PR ? cfg.FACTORY_REMOTE : undefined, worktrees: resolve(repo, "..", "amberosmini-worktrees"), log: (m) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`) }),
   cop,
@@ -130,7 +156,7 @@ const deps: Deps = {
   maxFixRounds: cfg.FACTORY_MAX_FIX_ROUNDS,
   preview: cfg.FACTORY_PREVIEWS ? previews : undefined,
   prOpened: (cardId, url, security) => (reviewState.set(cardId, { pr: url, security }), saveReviewState()),
-  security: cfg.FACTORY_SECURITY ? cloudflareSecurity({ home: resolve(repo, ".factory"), agent: claudeCode(cfg.CLAUDE_BIN), model: cfg.FACTORY_SECURITY_MODEL, failOn: cfg.FACTORY_SECURITY_FAIL_ON }) : undefined,
+  security: cfg.FACTORY_SECURITY ? cloudflareSecurity({ home: resolve(repo, ".factory"), agent: agentFor(cfg.FACTORY_SECURITY_AGENT), model: cfg.FACTORY_SECURITY_MODEL, failOn: cfg.FACTORY_SECURITY_FAIL_ON }) : undefined,
   progress,
   base: baseRef,
   prs: cfg.FACTORY_OPEN_PR ? githubCli({ base: cfg.FACTORY_BASE_BRANCH, remote: cfg.FACTORY_REMOTE, gh: cfg.GH_BIN }) : undefined,
@@ -180,7 +206,7 @@ async function tick(): Promise<number> {
 }
 
 console.log(
-  `🏭 Factory watching "${deps.lists.todo}" on Notion. Coder: ${cfg.FACTORY_CODER_MODEL} · reviewer: ${cfg.FACTORY_REVIEWER_MODEL} · security: ${cfg.FACTORY_SECURITY ? `Cloudflare security-audit (${cfg.FACTORY_SECURITY_MODEL}, blocks on ${cfg.FACTORY_SECURITY_FAIL_ON})` : "OFF"} · previews: ${cfg.FACTORY_PREVIEWS ? `${cfg.FACTORY_PREVIEW_SLOTS} slots` : "off"} · pull requests: ${cfg.FACTORY_OPEN_PR ? cfg.FACTORY_REMOTE : "off"}.`,
+  `🏭 Factory watching "${deps.lists.todo}" on Notion. Coder: ${cfg.FACTORY_CODER_AGENT} · reviewer: ${cfg.FACTORY_REVIEWER_AGENT} · security agent: ${cfg.FACTORY_SECURITY_AGENT}${/cursor/.test(cfg.FACTORY_CODER_AGENT + cfg.FACTORY_REVIEWER_AGENT + cfg.FACTORY_SECURITY_AGENT) ? ` (cursor = ${cursorBin})` : ""} · security: ${cfg.FACTORY_SECURITY ? `Cloudflare security-audit (${cfg.FACTORY_SECURITY_MODEL}, blocks on ${cfg.FACTORY_SECURITY_FAIL_ON})` : "OFF"} · previews: ${cfg.FACTORY_PREVIEWS ? `${cfg.FACTORY_PREVIEW_SLOTS} slots` : "off"} · pull requests: ${cfg.FACTORY_OPEN_PR ? cfg.FACTORY_REMOTE : "off"}.`,
 );
 if (process.argv.includes("--once")) {
   console.log(`Processed ${await tick()} card(s).`);

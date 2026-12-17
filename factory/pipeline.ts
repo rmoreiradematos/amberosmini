@@ -12,6 +12,9 @@ export type Finding = { severity: "blocking" | "nit"; category: string; file?: s
 export type Deps = {
   board: Board; agent: Agent; git: Git; cop: Cop; check: Check; lists: Lists; models: { coder: string; reviewer: string }; maxFixRounds: number; log?: (msg: string) => void; preview?: PreviewManager; prs?: PullRequests;
   prOpened?: (cardId: string, url: string, security?: ReviewState["security"]) => void;
+  /** Per-role agents; each falls back to `agent`. */
+  coderAgent?: Agent;
+  reviewerAgent?: Agent;
   /** Mandatory when set: no pull request without a passing security review. */
   security?: SecurityReview;
   /** Where a card stopped, so a run cut short by the usage limit picks up from there. */
@@ -121,8 +124,8 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
     attemptDir = dir;
     const rules = d.cop.prompt();
     /** Every agent call goes through here: a usage limit saves the session and pauses the card. */
-    const call = async (req: Parameters<Deps["agent"]>[0]) => {
-      const run = await d.agent(req);
+    const call = async (req: Parameters<Deps["agent"]>[0], agent: Agent = d.agent) => {
+      const run = await agent(req);
       p.cost! += run.costUsd;
       if (run.limited) {
         p.sessionId = run.sessionId ?? p.sessionId;
@@ -131,7 +134,7 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
       }
       return run;
     };
-    const coder = (prompt: string, resume?: string) => call({ cwd: dir, prompt, system: [CODER_SYSTEM, rules].filter(Boolean).join("\n\n"), tools: CODER_TOOLS, model: d.models.coder, maxTurns: 60, resume });
+    const coder = (prompt: string, resume?: string) => call({ cwd: dir, prompt, system: [CODER_SYSTEM, rules].filter(Boolean).join("\n\n"), tools: CODER_TOOLS, model: d.models.coder, maxTurns: 60, resume }, d.coderAgent ?? d.agent);
 
     // 1. Build. An interrupted build continues its own session, with everything it had read and done.
     if (!did("build")) {
@@ -163,7 +166,7 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
 
     // 3. Review by a second agent, then one round to fix what it blocks on.
     if (!did("review")) {
-      const reviewer = () => call({ cwd: dir, prompt: `Review the change for this card.\n\n${ticket(card)}`, system: REVIEWER_SYSTEM, tools: REVIEWER_TOOLS, model: d.models.reviewer, maxTurns: 25 });
+      const reviewer = () => call({ cwd: dir, prompt: `Review the change for this card.\n\n${ticket(card)}`, system: REVIEWER_SYSTEM, tools: REVIEWER_TOOLS, model: d.models.reviewer, maxTurns: 25 }, d.reviewerAgent ?? d.agent);
       let review = parseReview((await reviewer()).text);
       const blocking = review.findings.filter((f) => f.severity === "blocking");
       for (const f of blocking) {
