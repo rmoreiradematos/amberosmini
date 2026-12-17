@@ -3,7 +3,17 @@
  * and from the grid to lines, price tiers, terms and issues (parseQuotation).
  */
 export { readWorkbook, type Cell, type Sheet } from "./workbook";
-export { parseQuotation, ISSUE_KINDS, type Issue, type IssueKind, type ParsedQuote, type QuoteLine, type Terms, type Tier } from "./parse";
+export {
+  parseQuotation,
+  parseQuotationWithMeta,
+  ISSUE_KINDS,
+  type Issue,
+  type IssueKind,
+  type ParsedQuote,
+  type QuoteLine,
+  type Terms,
+  type Tier,
+} from "./parse";
 export type { ColumnField } from "./dictionary";
 export {
   assertXlsx,

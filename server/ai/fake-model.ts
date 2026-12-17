@@ -93,8 +93,9 @@ function instalmentsFor(terms: string): Array<{ pct: number; when: string }> {
 /**
  * Unscripted fake replies: enough for demos and e2e with MODEL_*=fake.
  * Scripted responders from tests still win via setFakeResponder.
+ * Exported so harness tests can wrap it (count calls) without re-implementing scripts.
  */
-const defaultResponder: FakeResponder = ({ system, prompt, wantsJson, tools }) => {
+export const defaultFakeResponder: FakeResponder = ({ system, prompt, wantsJson, tools }) => {
   if (tools.includes("submit_offer")) {
     const baseline =
       asBaseline(parseJsonAfter(/BASELINE LINES[^\n]*:\s*/i, prompt)) ??
@@ -129,19 +130,28 @@ const defaultResponder: FakeResponder = ({ system, prompt, wantsJson, tools }) =
       | { supplierId?: string; leadTimeDays?: number; paymentTerms?: string; instalments?: unknown; lines?: BaselineLine[] }
       | null;
     if (baseline && supplierOffer?.supplierId) {
+      const favourLead = /favour lead time|prioritise lead time|favor lead time|speed matters/i.test(system);
+      const favourPrice = /lowest unit price|favour .*price|prioritise .*price|landed cost/i.test(system);
+      const supplierLead = Number(supplierOffer.leadTimeDays ?? 14);
+      const leadTimeDays = favourLead
+        ? Math.max(7, Math.round(supplierLead * 0.4))
+        : favourPrice
+          ? Math.max(7, supplierLead - 1)
+          : Math.max(7, supplierLead - 1);
+      const priceMul = favourPrice ? 0.9 : favourLead ? 0.98 : 0.98;
       return {
         toolCalls: [
           {
             toolName: "counter_offer",
             args: {
               supplierId: supplierOffer.supplierId,
-              leadTimeDays: Math.max(7, Number(supplierOffer.leadTimeDays ?? 14) - 1),
+              leadTimeDays,
               paymentTerms: supplierOffer.paymentTerms ?? "30/70",
               instalments: supplierOffer.instalments ?? instalmentsFor(String(supplierOffer.paymentTerms ?? "30/70")),
               lines: baseline.map((l) => ({
                 sku: l.sku,
                 quantity: l.quantity,
-                unitPrice: Number((l.unitPrice * 0.98).toFixed(4)),
+                unitPrice: Number((l.unitPrice * priceMul).toFixed(4)),
               })),
               message: "Fake-model brand counter",
             },
@@ -151,24 +161,109 @@ const defaultResponder: FakeResponder = ({ system, prompt, wantsJson, tools }) =
     }
   }
 
+  // Parser header fallback: map every UNPLACED column letter from sample-ish heuristics.
+  if (wantsJson && /map the columns of a supplier quotation/i.test(system)) {
+    const columns: Array<{ column: string; field: string }> = [];
+    for (const line of prompt.split("\n")) {
+      const m = /^([A-Z]+)\s+"([^"]*)":/i.exec(line.trim());
+      if (!m) continue;
+      const column = m[1]!.toUpperCase();
+      const header = m[2]!.toLowerCase();
+      let field = "ignore";
+      if (/c[oó]d|art\.?|料号|sku|ref|货号/.test(header)) field = "sku";
+      else if (/qtd|qtde|menge|件数|qty|cant|und/.test(header)) field = "quantity";
+      else if (/vlr|pre[cç]o|st[uü]ck|単価|price|unit|fob|imp/.test(header)) field = "unitPrice";
+      else if (/desc|nome|产品|品名/.test(header)) field = "description";
+      columns.push({ column, field });
+    }
+    return JSON.stringify({ columns });
+  }
+
+  // CoS planner: keyword → tools (mirrors planRules enough for offline eval).
+  if (wantsJson && /route a sourcing manager/i.test(system)) {
+    const msg = /MESSAGE:\s*([\s\S]*)$/i.exec(prompt)?.[1] ?? prompt;
+    const s = msg.toLowerCase();
+    if (/\b(csv|export|download)\b/.test(s)) return JSON.stringify({ calls: [{ tool: "export_csv", query: null }] });
+    if (/\b[a-z]{2,4}\d{2,4}\b/i.test(msg) || /\blook up\b|\bfind product|\bmatching\b/i.test(s)) {
+      const sku = msg.match(/\b[a-z]{2,4}\d{2,4}\b/i)?.[0] ?? "OPP027";
+      return JSON.stringify({ calls: [{ tool: "find_products", query: sku.toUpperCase() }] });
+    }
+    if (/catalog|how many (skus|products)|quantos (skus|produtos)/i.test(s)) {
+      return JSON.stringify({ calls: [{ tool: "catalog_summary", query: null }] });
+    }
+    if (/winner|won|why.*win|quem.*ganh/i.test(s)) return JSON.stringify({ calls: [{ tool: "negotiation_winner", query: msg.trim() }] });
+    if (/open negotiat|negocia[cç][oõ]es.*abert/i.test(s)) return JSON.stringify({ calls: [{ tool: "open_negotiations", query: null }] });
+    if (/\bpos?\b|purchase order|issued this week|pedidos? de compra/i.test(s)) {
+      return JSON.stringify({ calls: [{ tool: "pos_issued_this_week", query: null }] });
+    }
+    return JSON.stringify({ calls: [{ tool: "suppliers", query: null }] });
+  }
+
+  // ⌘K tie-break: pick a destination index from titles, or -1 when not a navigation ask.
+  if (wantsJson && /Pick the single destination/i.test(system)) {
+    const typed = /<typed>([\s\S]*?)<\/typed>/i.exec(prompt)?.[1] ?? "";
+    // Non-destination asks (song, joke, …) → -1. Match the original typed query.
+    if (/joke|weather|cartoon|sing a song|not a place|password/i.test(typed.trim())) {
+      return JSON.stringify({ index: -1 });
+    }
+    const lines = [...prompt.matchAll(/^(\d+): (.+) \(/gm)];
+    const want = /paperwork|issued|purchase|po\b/i.test(typed)
+      ? /purchase orders/i
+      : /styles|catalog|product/i.test(typed)
+        ? /products/i
+        : /supplier|vendor/i.test(typed)
+          ? /suppliers/i
+          : /negotiat/i.test(typed)
+            ? /negotiations/i
+            : null;
+    if (want) {
+      for (const m of lines) {
+        if (want.test(m[2]!)) return JSON.stringify({ index: Number(m[1]) });
+      }
+    }
+    return JSON.stringify({ index: -1 });
+  }
+
   if (wantsJson) return JSON.stringify({ reply: "pong" });
   if (/recommendation|cite the numbers/i.test(prompt) || /explaining a sourcing recommendation/i.test(system)) {
+    // Cite concrete figures from the score payload when present (prompt evals).
+    const lead = /leadTimeDays=(\d+)/i.exec(prompt)?.[1];
+    const landed = /landedCostPerUnit=([0-9.]+)/i.exec(prompt)?.[1];
+    const quality = /quality=([0-9.]+)/i.exec(prompt)?.[1];
+    const share = /(\d+)%/.exec(prompt)?.[1];
+    const total = /total=([0-9.]+)/i.exec(prompt)?.[1];
+    if (lead || landed) {
+      return [
+        `Recommend the scored award${share ? ` at ${share}%` : ""}.`,
+        landed ? `Landed cost ${landed} per unit.` : "",
+        lead ? `Lead time ${lead} days.` : "",
+        quality ? `Quality ${quality}.` : "",
+        total ? `Total score ${total}.` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+    }
     return "Recommendation accepted on the scored numbers: landed cost, lead time, quality, payment cash and fulfilment as provided.";
   }
   return "pong";
 };
 
-let responder: FakeResponder = defaultResponder;
+let responder: FakeResponder = defaultFakeResponder;
 
 /** Tests script the fake model per scenario; reset restores the default. */
 export function setFakeResponder(next: FakeResponder | null) {
-  responder = next ?? defaultResponder;
+  responder = next ?? defaultFakeResponder;
 }
 
-const emptyUsage = {
-  inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
-  outputTokens: { total: 0, text: 0, reasoning: 0 },
-};
+/** Fake token counts from text length so prompt-eval wiring can be tested offline. */
+function fakeUsage(system: string, prompt: string, outputChars: number) {
+  const input = Math.max(1, system.length + prompt.length);
+  const output = Math.max(1, outputChars);
+  return {
+    inputTokens: { total: input, noCache: input, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: output, text: output, reasoning: 0 },
+  };
+}
 
 /**
  * A deterministic model: no network, no cost, same answer every time.
@@ -199,10 +294,11 @@ export function fakeModel(): LanguageModelV4 {
           input: JSON.stringify(tc.args),
         }));
         if (reply.text) content.push({ type: "text", text: reply.text });
+        const outLen = content.reduce((n, c) => n + (c.type === "text" ? c.text.length : JSON.stringify(c).length), 0);
         return {
           content,
           finishReason: { unified: "tool-calls", raw: "tool-calls" },
-          usage: emptyUsage,
+          usage: fakeUsage(system, prompt, outLen),
           warnings: [],
         };
       }
@@ -211,7 +307,7 @@ export function fakeModel(): LanguageModelV4 {
       return {
         content: [{ type: "text", text }],
         finishReason: { unified: "stop", raw: "stop" },
-        usage: emptyUsage,
+        usage: fakeUsage(system, prompt, text.length),
         warnings: [],
       };
     },

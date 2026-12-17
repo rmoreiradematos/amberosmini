@@ -26,6 +26,9 @@ logs/
 test-results/
 playwright-report/
 
+# Prompt eval runs (`bun run eval`) — pass rate / latency / cost tables
+eval-results/
+
 # OS and editors
 .DS_Store
 Thumbs.db
