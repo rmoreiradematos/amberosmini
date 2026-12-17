@@ -19,7 +19,7 @@ To Do ─▶ Doing ─▶ worktree + branch card/<id>-<title>
                  Review   (or Blocked, with the reason and the work so far)
 ```
 
-- **One card at a time**, top of To Do first.
+- **Up to `FACTORY_PARALLEL` cards at a time** (default 3), top of To Do first; each card still gets its own worktree and branch.
 - **Your checkout is never touched.** Each card gets a git worktree in `../amberosmini-worktrees/`, sharing `node_modules` and the gitignored challenge files in `fixtures/` with the main checkout (as links).
 - **The agents can't commit, push, install or reach the network.** Claude Code runs in `dontAsk` mode with an allowlist: read, edit, write, search, `bun run check`, `bun test …`, `bunx drizzle-kit generate …`, `git diff/status`. Anything else is refused, not prompted. The factory commits; you merge.
 - **Edited existing tests are flagged on the card** even if the reviewer misses it, because "the agent rewrote the test until it passed" is the classic failure.
@@ -71,6 +71,17 @@ bun run factory:merge card/<id>-<title>
 
 drops any migration the branch carries, rebases it on `main`, runs `drizzle-kit generate` (numbered after `main`'s, named after the branch), runs `bun run check` with it in place, commits the migration on the branch and merges it into `main` (`--no-ff`). Any failure stops before `main` moves. Run it from the main checkout, on `main` with no uncommitted changes, then push `main`.
 
+## PR rebase agent
+
+Open PRs fall behind `main` as other cards merge. A small companion keeps them rebased so you don't:
+
+```bash
+bun run factory:rebase          # watch (default every 60s)
+bun run factory:rebase --once   # one pass, then exit
+```
+
+For each open PR against `main` it fetches, rebases onto `origin/main` in a disposable worktree under `../amberosmini-worktrees/pr-rebase/`, and pushes with `--force-with-lease`. Already up to date → skip. Conflict → abort, comment on the PR with the files, leave the remote tip alone. `FACTORY_REBASE_POLL_SECONDS` and `FACTORY_REBASE_COMMENT=false` tune the watch and the comments.
+
 ## Preview environments
 
 When a card reaches Review, the factory starts the whole app from the card's branch so you can click through it before merging: its own ports, its own Postgres database (migrated and seeded like `main`, then the card's pending schema change applied on top, so the migration meets existing data) and its own Inngest dev server. A schema change that fails on that data means no preview, and the card says why. The link goes in the card's report and comment.
@@ -85,6 +96,7 @@ When a card reaches Review, the factory starts the whole app from the card's bra
 - With every slot taken, the oldest preview makes room and its card gets a comment.
 - `bun run factory:previews` lists them; `bun run factory:previews --stop-previews` stops them all. Logs are in `.factory/previews/`.
 - `FACTORY_PREVIEWS=false` turns them off; `FACTORY_PREVIEW_SLOTS` (1–9, default 3) sets how many run at once.
+- With `FACTORY_E2E=true` (default), the factory runs Playwright smoke (`e2e/smoke.spec.ts`) against the preview URL and records the result on the card. The same suite accepts any deploy: `PREVIEW_URL=https://… bun run e2e` (Cursor cloud preview, tunnel, or CI). First time: `bun run e2e:install`.
 - Needs Postgres up (`bun run db:up`). Previews use the models in `.env`, so they stay free while those are `fake`.
 
 ## Documentation in Notion

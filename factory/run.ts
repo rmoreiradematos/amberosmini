@@ -24,6 +24,7 @@ import { localGit } from "./git";
 import type { Card } from "./board";
 import { finishReviewCards, processCard, type Check, type Deps, type Progress, type ProgressStore, type ReviewState } from "./pipeline";
 import { notionBoard } from "./notion";
+import { runPreviewE2e } from "./e2e";
 import { localRuntime, previewManager } from "./preview";
 import { cloudflareSecurity } from "./security";
 
@@ -64,6 +65,10 @@ const Config = z.object({
   /** How often to check again when the usage limit didn't say when it resets. */
   FACTORY_LIMIT_RETRY_MINUTES: z.coerce.number().default(30),
   FACTORY_PREVIEW_SLOTS: z.coerce.number().int().min(1).max(9).default(3),
+  /** How many To Do cards to process at once (each in its own worktree). Default 3. */
+  FACTORY_PARALLEL: z.coerce.number().int().min(1).max(9).default(3),
+  /** After a preview starts, run Playwright smoke against it (PREVIEW_URL). */
+  FACTORY_E2E: z.stringbool().default(true),
   DATABASE_URL: z.string().default("postgres://postgres:postgres@localhost:5432/amberosmini"),
 });
 
@@ -180,6 +185,7 @@ const deps: Deps = {
   models: { coder: cfg.FACTORY_CODER_MODEL, reviewer: cfg.FACTORY_REVIEWER_MODEL },
   maxFixRounds: cfg.FACTORY_MAX_FIX_ROUNDS,
   preview: cfg.FACTORY_PREVIEWS ? previews : undefined,
+  e2e: cfg.FACTORY_E2E ? (url, dir) => runPreviewE2e({ url, cwd: repo, timeoutMs: 120_000 }) : undefined,
   prOpened: (cardId, url, security) => (reviewState.set(cardId, { pr: url, security }), saveReviewState()),
   security: cfg.FACTORY_SECURITY ? cloudflareSecurity({ home: resolve(repo, ".factory"), agent: agentFor(cfg.FACTORY_SECURITY_AGENT), model: cfg.FACTORY_SECURITY_MODEL, failOn: cfg.FACTORY_SECURITY_FAIL_ON }) : undefined,
   progress,
@@ -212,7 +218,7 @@ async function waitForReset(resetsAt?: number) {
   while (Date.now() < until) await Bun.sleep(Math.min(60_000, until - Date.now()));
 }
 
-/** One card at a time, top of the list first: the factory is a queue, not a swarm. */
+/** Up to FACTORY_PARALLEL cards at once: resume Doing first, then To Do, then promote from Triage. */
 async function tick(): Promise<number> {
   // A card the usage limit paused comes first, from the stage where it stopped.
   const paused = pausedFile.read();
@@ -237,28 +243,30 @@ async function tick(): Promise<number> {
     return 0;
   }
 
-  const cards = await deps.board.cards(deps.lists.todo);
-  for (const card of cards) {
-    if ((await processCard(card, deps)) === "paused") {
-      pausedFile.write({ cardId: card.id, resetsAt: progress.get(card.id)?.pausedUntil });
-      return 0; // nothing else runs until the limit resets
-    }
-  }
-  if (cards.length === 0 && !paused.cardId) {
+  // Doing first: a killed factory leaves cards mid-flight; resume them instead of stranding the board.
+  const doing = await deps.board.cards(deps.lists.doing);
+  const todo = await deps.board.cards(deps.lists.todo);
+  const cards = [...doing, ...todo].slice(0, cfg.FACTORY_PARALLEL);
+  if (!cards.length) {
     const promoted = await promoteNextFromTriage();
-    if (promoted) {
-      if ((await processCard(promoted, deps)) === "paused") {
-        pausedFile.write({ cardId: promoted.id, resetsAt: progress.get(promoted.id)?.pausedUntil });
-        return 0;
-      }
-      return 1;
+    if (!promoted) return 0;
+    if ((await processCard(promoted, deps)) === "paused") {
+      pausedFile.write({ cardId: promoted.id, resetsAt: progress.get(promoted.id)?.pausedUntil });
+      return 0;
     }
+    return 1;
+  }
+  const results = await Promise.all(cards.map((card) => processCard(card, deps)));
+  const pausedIdx = results.findIndex((r) => r === "paused");
+  if (pausedIdx >= 0) {
+    pausedFile.write({ cardId: cards[pausedIdx]!.id, resetsAt: progress.get(cards[pausedIdx]!.id)?.pausedUntil });
+    return 0;
   }
   return cards.length;
 }
 
 console.log(
-  `🏭 Factory watching "${deps.lists.todo}" on Notion. Coder: ${cfg.FACTORY_CODER_AGENT} · reviewer: ${cfg.FACTORY_REVIEWER_AGENT} · security agent: ${cfg.FACTORY_SECURITY_AGENT}${/cursor/.test(cfg.FACTORY_CODER_AGENT + cfg.FACTORY_REVIEWER_AGENT + cfg.FACTORY_SECURITY_AGENT) ? ` (cursor = ${cursorBin})` : ""} · security: ${cfg.FACTORY_SECURITY ? `Cloudflare security-audit (${cfg.FACTORY_SECURITY_MODEL}, blocks on ${cfg.FACTORY_SECURITY_FAIL_ON})` : "OFF"} · previews: ${cfg.FACTORY_PREVIEWS ? `${cfg.FACTORY_PREVIEW_SLOTS} slots` : "off"} · pull requests: ${cfg.FACTORY_OPEN_PR ? cfg.FACTORY_REMOTE : "off"}.`,
+  `🏭 Factory watching "${deps.lists.todo}" on Notion · parallel: ${cfg.FACTORY_PARALLEL}. Coder: ${cfg.FACTORY_CODER_AGENT} · reviewer: ${cfg.FACTORY_REVIEWER_AGENT} · security agent: ${cfg.FACTORY_SECURITY_AGENT}${/cursor/.test(cfg.FACTORY_CODER_AGENT + cfg.FACTORY_REVIEWER_AGENT + cfg.FACTORY_SECURITY_AGENT) ? ` (cursor = ${cursorBin})` : ""} · security: ${cfg.FACTORY_SECURITY ? `Cloudflare security-audit (${cfg.FACTORY_SECURITY_MODEL}, blocks on ${cfg.FACTORY_SECURITY_FAIL_ON})` : "OFF"} · previews: ${cfg.FACTORY_PREVIEWS ? `${cfg.FACTORY_PREVIEW_SLOTS} slots` : "off"} · pull requests: ${cfg.FACTORY_OPEN_PR ? cfg.FACTORY_REMOTE : "off"}.`,
 );
 if (process.argv.includes("--once")) {
   console.log(`Processed ${await tick()} card(s).`);

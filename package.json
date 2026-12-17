@@ -21,7 +21,8 @@
     "factory:merge": "bun factory/merge.ts",
     "factory:backlog": "bun factory/backlog.ts",
     "e2e": "bunx playwright test",
-    "e2e:install": "bunx playwright install chromium"
+    "e2e:install": "bunx playwright install chromium",
+    "factory:rebase": "bun factory/pr-rebase.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.121",

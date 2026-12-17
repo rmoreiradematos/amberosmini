@@ -53,14 +53,24 @@ export function localGit(repo: string, opts: { base: string; worktrees: string; 
       throw new Error(`Rebase onto ${opts.base} conflicted:${conflicted.length ? ` ${conflicted.join(", ")}` : ""}`);
     }
   };
+  /** Parallel cards all fetch origin/main; serialize so two fetches don't race the ref lock. */
+  let fetchChain: Promise<void> = Promise.resolve();
+  const fetchBase = () => {
+    if (!opts.remote) return Promise.resolve();
+    const [remote, ...rest] = opts.base.split("/");
+    const run = async () => {
+      await sh(repo, "git", "fetch", "--quiet", remote!, rest.join("/")).catch((e: Error) =>
+        opts.log?.(`  couldn't fetch ${opts.base}, using the last one fetched: ${e.message.split("\n")[0]}`),
+      );
+    };
+    fetchChain = fetchChain.then(run, run);
+    return fetchChain;
+  };
   return {
     async worktree(branch, { fresh = false } = {}) {
       const dir = pathFor(branch);
       if (fresh) {
-        if (opts.remote) {
-          const [remote, ...rest] = opts.base.split("/");
-          await sh(repo, "git", "fetch", "--quiet", remote!, rest.join("/")).catch((e: Error) => opts.log?.(`  couldn't fetch ${opts.base}, using the last one fetched: ${e.message.split("\n")[0]}`));
-        }
+        if (opts.remote) await fetchBase();
         if (hasBranch(branch) && (await ownCommits(branch)) === 0) {
           // No commits of its own: only leftovers of an interrupted run on an old base. Start again from the latest.
           if (existsSync(dir)) await sh(repo, "git", "worktree", "remove", "--force", dir);

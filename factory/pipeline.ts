@@ -21,6 +21,8 @@ export type Deps = {
   /** Where a card stopped, so a run cut short by the usage limit picks up from there. */
   progress?: ProgressStore;
   base?: string;
+  /** Optional Playwright smoke against the preview URL (local or Cursor/cloud PREVIEW_URL). */
+  e2e?: (url: string, dir: string) => Promise<{ ok: boolean; output: string }>;
 };
 
 export type Stage = "build" | "checks" | "review" | "commit" | "security";
@@ -250,6 +252,14 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
       previewLine = pv.preview
         ? `🔍 **Preview** ${pv.preview.url} · API :${pv.preview.ports.api} · Inngest ${`http://localhost:${pv.preview.ports.inngest}`} · its own database (${pv.preview.db})${pv.preview.migrations?.length ? `, migrated and seeded like main, then the card's schema change applied on that data (${pv.preview.migrations.join(", ")})` : ""}. It stops when the card leaves Review.`
         : `⚠️ **Preview** didn't start: ${pv.error}`;
+      // Optional Playwright smoke against the preview. Cursor/cloud agents use the same PREVIEW_URL.
+      if (pv.preview && d.e2e) {
+        log(`  e2e against ${pv.preview.url}`);
+        const e2e = await d.e2e(pv.preview.url, dir);
+        previewLine += e2e.ok
+          ? `\n🎭 **E2E** smoke passed against \`${pv.preview.url}\`.`
+          : `\n⚠️ **E2E** smoke failed against \`${pv.preview.url}\`:\n\`\`\`\n${e2e.output.slice(0, 1500)}\n\`\`\``;
+      }
     }
     const nits = p.reviewNits ?? [];
     const body = [
