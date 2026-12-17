@@ -2,7 +2,7 @@
  * Negotiation module (stage 4–5).
  * Agents propose structured offers; floor and concessions are enforced in code.
  * Scoring and the recommendation explanation are deterministic + brand prose
- * (ADR-005). Persistence and the Inngest workflow land in a later card.
+ * (ADR-005). Persistence and the Inngest workflow power the live transcript UI.
  */
 export { OfferSchema, OfferLineSchema, InstalmentSchema, parseOffer, type Offer, type OfferLine, type BaselineLine } from "./offer";
 export {
@@ -48,3 +48,26 @@ export {
   type Recommendation,
   type NormalizedScores,
 } from "./score";
+export {
+  create,
+  get,
+  list,
+  load,
+  setStatus,
+  appendMessage,
+  appendOffer,
+  computeBestOffer,
+  offerTotal,
+  type NegotiationSummary,
+  type NegotiationDetail,
+  type BestOffer,
+  type TranscriptEntry,
+} from "./store";
+export {
+  negotiations,
+  negotiationMessages,
+  negotiationOffers,
+  negotiationSchema,
+  type NegotiationStatus,
+  type Speaker,
+} from "./schema";

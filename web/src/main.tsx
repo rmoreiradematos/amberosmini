@@ -6,6 +6,8 @@ import { createRoot } from "react-dom/client";
 import { CommandPalette } from "./components/command-palette";
 import { queryClient, useApi } from "./lib";
 import { AskPage } from "./pages/ask";
+import { NegotiationPage } from "./pages/negotiation";
+import { NegotiationsPage } from "./pages/negotiations";
 import { Placeholder } from "./pages/placeholder";
 import { ProductsPage } from "./pages/products";
 import { QuotationPage } from "./pages/quotation";
@@ -143,7 +145,8 @@ const text = (s: Record<string, unknown>, key: string) => (typeof s[key] === "st
 const routeTree = root.addChildren([
   page("/", QuotationsPage),
   createRoute({ getParentRoute: () => root, path: "/quotations/$id", component: QuotationPage }),
-  page("/negotiations", () => <Placeholder title="Negotiations" stage="Arrives with the negotiation workflow (stage 4)." />),
+  page("/negotiations", NegotiationsPage),
+  createRoute({ getParentRoute: () => root, path: "/negotiations/$id", component: NegotiationPage }),
   page("/purchase-orders", () => <Placeholder title="Purchase orders" stage="Arrives with PO conversion (stage 6)." />),
   createRoute({ getParentRoute: () => root, path: "/products", validateSearch: (s: Record<string, unknown>) => ({ q: text(s, "q") }), component: ProductsPage }),
   page("/suppliers", SuppliersPage),

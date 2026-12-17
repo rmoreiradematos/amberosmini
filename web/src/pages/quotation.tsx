@@ -90,7 +90,10 @@ export function QuotationPage() {
   const saveGuidance = useAction((guidanceNote: string) => api.patch<Quotation>(`/quotations/${id}`, { guidanceNote }));
   const resolve = useAction(({ lineId, sku }: { lineId: string; sku: string }) => api.post<Quotation>(`/quotations/${id}/lines/${lineId}/resolve`, { sku }));
   const exclude = useAction((lineId: string) => api.post<Quotation>(`/quotations/${id}/lines/${lineId}/exclude`));
-  const start = useAction(() => api.post<{ ok: boolean }>(`/quotations/${id}/start-negotiation`), () => void nav({ to: "/negotiations" }));
+  const start = useAction(
+    () => api.post<{ ok: boolean; negotiationId: string }>(`/quotations/${id}/start-negotiation`),
+    (r) => void nav({ to: "/negotiations/$id", params: { id: r.negotiationId } }),
+  );
 
   if (isLoading) {
     return (

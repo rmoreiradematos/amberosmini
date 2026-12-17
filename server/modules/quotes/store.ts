@@ -2,6 +2,7 @@ import { asc, desc, eq, sql } from "drizzle-orm";
 import * as catalog from "../catalog";
 import { db } from "../../db/client";
 import { env } from "../../env";
+import * as negotiation from "../negotiation";
 import { parseQuotation, type Issue, type ParsedQuote, type QuoteLine, type Terms, type Tier } from "./parse";
 import { readWorkbook } from "./workbook";
 import { quotationIssues, quotationLines, quotationTiers, quotations } from "./schema";
@@ -280,11 +281,22 @@ export async function excludeLine(quotationId: string, lineId: string): Promise<
   return requireQuotation(quotationId);
 }
 
+/** Default negotiate quantities: largest tier on each included, matched line (PLAN open question). */
+export function baselineFromQuotation(q: Quotation): negotiation.BaselineLine[] {
+  const lines: negotiation.BaselineLine[] = [];
+  for (const line of q.lines) {
+    if (line.excluded || !line.match.sku || line.tiers.length === 0) continue;
+    const tier = [...line.tiers].sort((a, b) => b.minQty - a.minQty)[0]!;
+    lines.push({ sku: line.match.sku, quantity: tier.minQty, unitPrice: tier.unitPrice });
+  }
+  return lines;
+}
+
 /**
- * Gates starting a negotiation. Stage 4 owns the workflow; this only checks
- * the review gate and acknowledges the request.
+ * Gates the review checklist, then creates a negotiation and emits
+ * `negotiation/started` for the Inngest workflow.
  */
-export async function startNegotiation(quotationId: string): Promise<{ ok: true }> {
+export async function startNegotiation(quotationId: string): Promise<{ ok: true; negotiationId: string }> {
   const q = await requireQuotation(quotationId);
   if (!q.readyToNegotiate) {
     const ambiguous = q.lines.filter((l) => !l.excluded && l.match.status === "ambiguous").length;
@@ -295,7 +307,16 @@ export async function startNegotiation(quotationId: string): Promise<{ ok: true 
     ].filter(Boolean);
     throw Object.assign(new Error(`Resolve or exclude blocking lines before negotiating (${parts.join(", ")}).`), { status: 400 });
   }
-  return { ok: true };
+  const baseline = baselineFromQuotation(q);
+  if (!baseline.length) {
+    throw Object.assign(new Error("No negotiable lines with a price tier remain on this quotation."), { status: 400 });
+  }
+  const created = await negotiation.create({
+    baseline,
+    guidanceNote: q.guidanceNote,
+    quotationId: q.id,
+  });
+  return { ok: true, negotiationId: created.id };
 }
 
 /** Strips match metadata so a stored quotation compares to a golden ParsedQuote. */

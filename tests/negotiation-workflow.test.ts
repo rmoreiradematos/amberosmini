@@ -1,0 +1,165 @@
+import { InngestTestEngine } from "@inngest/test";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
+import { setFakeResponder, type FakeCall } from "../server/ai/fake-model";
+import { createApp } from "../server/app";
+import { db } from "../server/db/client";
+import { runNegotiation } from "../server/inngest/negotiation";
+import { PERSONAS, create, get, type BaselineLine, type Offer } from "../server/modules/negotiation";
+import { freshDb } from "./helpers";
+
+/**
+ * Stage 4 (workflow card): negotiation/started → Inngest rounds with one
+ * step.run per agent turn; messages and offers persist for the live transcript.
+ */
+
+const baseline: BaselineLine[] = [
+  { sku: "PHS001-OBS-XL", quantity: 5000, unitPrice: 7 },
+  { sku: "OPP017-LGR-28-28", quantity: 1000, unitPrice: 45 },
+];
+
+beforeAll(freshDb);
+afterEach(() => setFakeResponder(null));
+
+function scriptToolTurns(replies: Array<{ toolName: string; args: unknown } | string>) {
+  const calls: FakeCall[] = [];
+  let i = 0;
+  setFakeResponder((call) => {
+    calls.push(call);
+    const reply = replies[i++] ?? "done";
+    if (typeof reply === "string") return reply;
+    return { toolCalls: [{ toolName: reply.toolName, args: reply.args }] };
+  });
+  return calls;
+}
+
+function openingQueue(): Array<{ toolName: string; args: unknown } | string> {
+  const queue: Array<{ toolName: string; args: unknown } | string> = [];
+  for (const id of ["sup_1", "sup_2", "sup_3"] as const) {
+    const p = PERSONAS[id];
+    queue.push({
+      toolName: "submit_offer",
+      args: {
+        leadTimeDays: p.leadTimeDays,
+        paymentTerms: p.paymentTerms,
+        instalments: p.instalments,
+        lines: baseline.map((l) => ({
+          sku: l.sku,
+          quantity: l.quantity,
+          unitPrice: Number((l.unitPrice * p.openPriceMultiplier).toFixed(4)),
+        })),
+        message: `${id} opening`,
+      },
+    });
+    queue.push("submitted");
+  }
+  queue.push({
+    toolName: "counter_offer",
+    args: {
+      supplierId: "sup_3",
+      leadTimeDays: 12,
+      paymentTerms: "30/70",
+      instalments: [
+        { pct: 30, when: "order" },
+        { pct: 70, when: "shipment" },
+      ],
+      lines: baseline.map((l) => ({ sku: l.sku, quantity: l.quantity, unitPrice: l.unitPrice * 0.98 })),
+      message: "Need faster delivery",
+    },
+  });
+  queue.push("countered");
+  queue.push({
+    toolName: "submit_offer",
+    args: {
+      leadTimeDays: 14,
+      paymentTerms: "30/70",
+      instalments: [
+        { pct: 30, when: "order" },
+        { pct: 70, when: "shipment" },
+      ],
+      lines: baseline.map((l) => ({
+        sku: l.sku,
+        quantity: l.quantity,
+        unitPrice: Number((l.unitPrice * PERSONAS.sup_3.openPriceMultiplier * 0.97).toFixed(4)),
+      })),
+      message: "moved on price and terms",
+    },
+  });
+  queue.push("conceded");
+  return queue;
+}
+
+function offerTotal(offer: Offer): number {
+  return offer.lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
+}
+
+describe("negotiation schema", () => {
+  test("the negotiation Postgres schema exists", async () => {
+    const r = await db().execute(sql`select schema_name from information_schema.schemata where schema_name = 'negotiation'`);
+    expect((r as unknown as { rows: { schema_name: string }[] }).rows).toEqual([{ schema_name: "negotiation" }]);
+  });
+});
+
+describe("negotiation/started Inngest workflow", () => {
+  test("runs one step.run per agent turn, stores messages and offers, and exposes a live transcript with the best offer", async () => {
+    const created = await create({ baseline, guidanceNote: "speed matters more than price", emit: false });
+    expect(created.status).toBe("pending");
+
+    scriptToolTurns(openingQueue());
+
+    const engine = new InngestTestEngine({
+      function: runNegotiation,
+      events: [{ name: "negotiation/started", data: { negotiationId: created.id } }],
+    });
+    const { result, ctx } = await engine.execute();
+
+    expect(result).toMatchObject({ ok: true, negotiationId: created.id, status: "completed" });
+
+    // Agent turns each get their own step.run (plus load/complete bookkeeping steps).
+    // Inngest hashes step ids in `state`; assert human-readable ids via step.run spies.
+    const stepIds = (ctx.step.run as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => c[0]);
+    expect(stepIds.filter((id) => String(id).startsWith("round-"))).toEqual([
+      "round-1-supplier-sup_1",
+      "round-1-supplier-sup_2",
+      "round-1-supplier-sup_3",
+      "round-1-brand-counter",
+      "round-2-supplier-sup_3",
+    ]);
+    expect(stepIds).toContain("load-negotiation");
+    expect(stepIds).toContain("mark-completed");
+
+    const detail = await get(created.id);
+    expect(detail).not.toBeNull();
+    expect(detail!.status).toBe("completed");
+    expect(detail!.messages.length).toBeGreaterThanOrEqual(5);
+    expect(detail!.offers.filter((o) => o.speaker === "supplier")).toHaveLength(4);
+    expect(detail!.offers.some((o) => o.speaker === "brand")).toBe(true);
+
+    // Transcript is grouped per supplier for the live UI.
+    expect(Object.keys(detail!.transcriptBySupplier).sort()).toEqual(["sup_1", "sup_2", "sup_3"]);
+    expect(detail!.transcriptBySupplier["sup_3"]?.length ?? 0).toBeGreaterThanOrEqual(2);
+
+    // Best offer is the lowest total among the latest supplier offer per supplier.
+    expect(detail!.bestOffer).not.toBeNull();
+    expect(detail!.bestOffer!.supplierId).toBeDefined();
+    const totals = (["sup_1", "sup_2", "sup_3"] as const).map((id) => {
+      const latest = [...detail!.offers].reverse().find((o) => o.speaker === "supplier" && o.supplierId === id);
+      expect(latest).toBeDefined();
+      return { id, total: offerTotal(latest!.offer) };
+    });
+    const expectedBest = totals.reduce((a, b) => (b.total < a.total ? b : a));
+    expect(detail!.bestOffer!.supplierId).toBe(expectedBest.id);
+    expect(detail!.bestOffer!.total).toBe(expectedBest.total);
+
+    // HTTP surface used by the negotiation page (poll for live updates).
+    const app = createApp();
+    const list = (await (await app.request("/api/negotiations")).json()) as { id: string }[];
+    expect(list.some((n) => n.id === created.id)).toBe(true);
+    const http = (await (await app.request(`/api/negotiations/${created.id}`)).json()) as {
+      bestOffer: { supplierId: string; total: number } | null;
+      transcriptBySupplier: Record<string, unknown[]>;
+    };
+    expect(http.bestOffer?.supplierId).toBe(expectedBest.id);
+    expect(Object.keys(http.transcriptBySupplier).sort()).toEqual(["sup_1", "sup_2", "sup_3"]);
+  });
+});

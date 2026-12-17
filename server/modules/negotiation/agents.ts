@@ -166,7 +166,7 @@ export type NegotiateResult = {
 /**
  * Deterministic path for tests: opening offers from each supplier, one brand
  * counter at the fastest opener, then one concession turn from that supplier.
- * The Inngest workflow card will own rounds, persistence and the transcript.
+ * The Inngest workflow (`runNegotiation`) owns durable rounds and persistence.
  */
 export async function negotiate(opts: {
   baseline: BaselineLine[];

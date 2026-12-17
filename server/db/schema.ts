@@ -3,3 +3,4 @@ export * from "../modules/catalog/schema";
 export * from "../modules/suppliers/schema";
 export * from "../modules/assistant/schema";
 export * from "../modules/quotes/schema";
+export * from "../modules/negotiation/schema";
