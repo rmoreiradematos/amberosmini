@@ -17,10 +17,12 @@ export {
 export type { ColumnField } from "./dictionary";
 export {
   assertXlsx,
+  confirmQuantity,
   createFromXlsx,
   excludeLine,
   get,
   list,
+  voiceQuantityQuestion,
   parsedShape,
   readyToNegotiate,
   resolveLine,
@@ -28,5 +30,13 @@ export {
   updateGuidance,
   type Quotation,
   type QuotationLine,
+  type QuantityReading,
   type QuotationSummary,
 } from "./store";
+export {
+  classifyQuantity,
+  interpretQuantity,
+  type QuantityAsk,
+  type QuantityDecision,
+  type QuantityProposal,
+} from "./quantity";

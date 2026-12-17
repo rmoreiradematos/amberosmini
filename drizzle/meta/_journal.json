@@ -36,6 +36,13 @@
       "when": 1797540213382,
       "tag": "0004_money_numeric",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797548843663,
+      "tag": "0005_quantity_decision",
+      "breakpoints": true
     }
   ]
 }

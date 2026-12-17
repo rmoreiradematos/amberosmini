@@ -3,7 +3,18 @@ import * as catalog from "../catalog";
 import { db } from "../../db/client";
 import { env } from "../../env";
 import * as negotiation from "../negotiation";
+import { generateText } from "../../ai/llm";
 import { parseQuotation, type Issue, type ParsedQuote, type QuoteLine, type Terms, type Tier } from "./parse";
+import {
+  classifyQuantity,
+  decisionFromProposal,
+  interpretQuantity,
+  quantitiesInAsk,
+  tierForDecision,
+  type QuantityAsk,
+  type QuantityDecision,
+  type QuantityProposal,
+} from "./quantity";
 import { readWorkbook } from "./workbook";
 import { quotationIssues, quotationLines, quotationTiers, quotations } from "./schema";
 
@@ -34,8 +45,14 @@ export type Quotation = {
   issues: Issue[];
   /** True when every ambiguous line is resolved and every unmatched line is excluded. */
   readyToNegotiate: boolean;
+  /** How the buyer must choose a volume, or `none` when every line already has one quantity. */
+  quantityAsk: QuantityAsk;
+  /** Saved only after an explicit option or a confirmed reading of a free-text reply. */
+  quantityDecision: QuantityDecision | null;
   createdAt: string;
 };
+
+export type QuantityReading = { needsConfirm: true; reading: string; proposal: QuantityProposal };
 
 export type QuotationSummary = {
   id: string;
@@ -89,6 +106,14 @@ function rowToQuotation(
     tiers,
     excluded: line.excluded,
   }));
+  const quantityAsk = classifyQuantity(
+    mapped.map((l) => ({
+      sku: l.rawSku,
+      ...(l.description ? { description: l.description } : {}),
+      tiers: l.tiers,
+      included: !l.excluded,
+    })),
+  );
   return {
     id: head.id,
     fileName: head.fileName,
@@ -99,6 +124,8 @@ function rowToQuotation(
     lines: mapped,
     issues,
     readyToNegotiate: readyToNegotiate(mapped),
+    quantityAsk,
+    quantityDecision: head.quantityDecision ?? null,
     createdAt: head.createdAt.toISOString(),
   };
 }
@@ -281,15 +308,76 @@ export async function excludeLine(quotationId: string, lineId: string): Promise<
   return requireQuotation(quotationId);
 }
 
-/** Default negotiate quantities: largest tier on each included, matched line (PLAN open question). */
+/** Quantities the buyer confirmed. A single-tier line keeps that tier. */
 export function baselineFromQuotation(q: Quotation): negotiation.BaselineLine[] {
   const lines: negotiation.BaselineLine[] = [];
   for (const line of q.lines) {
     if (line.excluded || !line.match.sku || line.tiers.length === 0) continue;
-    const tier = [...line.tiers].sort((a, b) => b.minQty - a.minQty)[0]!;
+    const tier = tierForDecision(line.tiers, q.quantityAsk, q.quantityDecision);
     lines.push({ sku: line.match.sku, quantity: tier.minQty, unitPrice: tier.unitPrice });
   }
   return lines;
+}
+
+function proposalMatches(ask: QuantityAsk, proposal: QuantityProposal) {
+  if (ask.kind === "order-tier" && proposal.kind === "order-tier") return ask.options.some((o) => o.minQty === proposal.minQty);
+  if (ask.kind === "per-line" && proposal.kind === "per-line") return proposal.bound === "lower" || proposal.bound === "upper";
+  return false;
+}
+
+/**
+ * An option click is saved immediately. Free text returns a reading and is
+ * saved only when the same proposal comes back with confirm: true.
+ */
+export async function confirmQuantity(
+  quotationId: string,
+  body: { kind: "text"; text: string } | (QuantityProposal & { source: "option" | "text"; confirm?: boolean }),
+): Promise<Quotation | QuantityReading> {
+  const q = await requireQuotation(quotationId);
+  if (q.quantityAsk.kind === "none") {
+    throw Object.assign(new Error("This quotation already has one quantity per line."), { status: 400 });
+  }
+  if (body.kind === "text") {
+    const read = interpretQuantity(q.quantityAsk, body.text);
+    if ("error" in read) throw Object.assign(new Error(read.error), { status: 400 });
+    return { needsConfirm: true, reading: read.proposal.reading, proposal: read.proposal };
+  }
+  if (body.source === "text" && body.confirm !== true) {
+    throw Object.assign(new Error("Confirm the reading before it is saved."), { status: 400 });
+  }
+  if (body.source === "option") {
+    const phrase = body.kind === "order-tier" ? String(body.minQty) : `${body.bound} breakpoint`;
+    const read = interpretQuantity(q.quantityAsk, phrase);
+    if ("error" in read) throw Object.assign(new Error(read.error), { status: 400 });
+    body = { ...read.proposal, source: "option", confirm: true };
+  }
+  if (!proposalMatches(q.quantityAsk, body)) {
+    throw Object.assign(new Error("That quantity is not one of the options on this quotation."), { status: 400 });
+  }
+  const decision = decisionFromProposal(body, body.source, new Date().toISOString());
+  await db().update(quotations).set({ quantityDecision: decision }).where(eq(quotations.id, quotationId));
+  return requireQuotation(quotationId);
+}
+
+/** Mastra may rephrase the question. A rewrite that drops a breakpoint is discarded. */
+export async function voiceQuantityQuestion(quotationId: string): Promise<{ prompt: string }> {
+  const q = await requireQuotation(quotationId);
+  const base = q.quantityAsk.prompt;
+  if (!base || env.MODEL_BRAND === "fake") return { prompt: base };
+  try {
+    const text = (
+      await generateText({
+        model: env.MODEL_BRAND,
+        system:
+          "You rewrite a buyer's quantity question in two or three sentences. Keep every number exactly as written. Do not choose a volume.",
+        prompt: base,
+      })
+    ).trim();
+    const kept = quantitiesInAsk(q.quantityAsk).every((n) => text.includes(n.toLocaleString("en-US")) || text.includes(String(n)));
+    return { prompt: kept ? text : base };
+  } catch {
+    return { prompt: base };
+  }
 }
 
 /**
@@ -306,6 +394,9 @@ export async function startNegotiation(quotationId: string): Promise<{ ok: true;
       unmatched ? `${unmatched} unmatched line${unmatched === 1 ? "" : "s"}` : null,
     ].filter(Boolean);
     throw Object.assign(new Error(`Resolve or exclude blocking lines before negotiating (${parts.join(", ")}).`), { status: 400 });
+  }
+  if (q.quantityAsk.kind !== "none" && !q.quantityDecision) {
+    throw Object.assign(new Error("Confirm the purchase quantity before negotiating."), { status: 400 });
   }
   const baseline = baselineFromQuotation(q);
   if (!baseline.length) {
