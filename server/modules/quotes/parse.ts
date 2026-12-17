@@ -15,6 +15,8 @@ export type IssueKind =
   | "no-price" // a SKU row without a readable price
   | "conflicting-tier" // the same SKU and quantity quoted twice at different terms: the first is kept
   | "currency-assumed" // no currency anywhere in the file: USD
+  | "non-usd-currency" // a non-USD currency was stated: amounts are not converted
+  | "swapped-columns" // quantity and unit price columns held each other's values
   | "no-table"; // no line-item table in any sheet
 /** `cell` is an A1 reference in `sheet`; `field` is what the model read a column as. */
 export type Issue = { kind: IssueKind; message: string; sheet?: string; cell?: string; field?: ColumnField };
@@ -61,6 +63,8 @@ export async function parseQuotation(grid: Sheet[], opts: { model?: string } = {
   if (!currency) {
     currency = "USD";
     issues.push({ kind: "currency-assumed", message: "The file doesn't say which currency it uses; USD was assumed." });
+  } else if (currency !== "USD") {
+    issues.push({ kind: "non-usd-currency", message: `The quotation uses ${currency}, not USD; amounts were not converted.` });
   }
   const supplier = found.supplier ?? letterhead;
   const terms: Terms = {
@@ -90,12 +94,13 @@ function colLetter(col: number): string {
 
 const textOf = (v: Cell): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
 
-/** A number, or text holding one with a currency, thousands separators or "%": "$ 1,250.50" → 1250.5. */
+/** A number, or text holding one with a currency, thousands separators, units or "%": "$ 1,250.50" → 1250.5, "1,000 pcs" → 1000. */
 function toNumber(v: Cell): number | undefined {
   if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
   if (typeof v !== "string") return undefined;
-  const t = v.normalize("NFKC").replace(/US\$|USD|EUR|RMB|CNY|[$€£¥\s,%]/gi, "");
-  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : undefined;
+  const t = v.normalize("NFKC").replace(/US\$|USD|EUR|RMB|CNY|[$€£¥\s,%]/gi, "").replace(/,/g, "");
+  const m = /^(\d+(?:\.\d+)?)/.exec(t);
+  return m ? Number(m[1]) : undefined;
 }
 
 /** A product code: one token with letters and digits ("AB001-RED-M"), unlike "Lead time 6 weeks". */
@@ -154,7 +159,28 @@ async function placeColumns(sheet: Sheet, header: number, model: string, issues:
     issues.push({ kind: "missing-column", sheet: sheet.name, cell: ref(header, 0), message: `The table in "${sheet.name}" has no column for ${missing.join(" or ")}, so its rows were not read.` });
     return [];
   }
+  const qty = keep.find((c) => c.field === "quantity");
+  const price = keep.find((c) => c.field === "unitPrice" && c.tierQty === undefined);
+  if (qty && price && columnsLookSwapped(values(qty.col), values(price.col))) {
+    [qty.col, price.col] = [price.col, qty.col];
+    [qty.header, price.header] = [price.header, qty.header];
+    issues.push({
+      kind: "swapped-columns",
+      sheet: sheet.name,
+      message: `The quantity and unit price columns in "${sheet.name}" look swapped (values don't match the headers); they were read with columns exchanged.`,
+    });
+  }
   return keep;
+}
+
+/** Values under a quantity header look like prices (small or decimal) while price-column values look like MOQs (large round integers). */
+function columnsLookSwapped(labeledQty: Cell[], labeledPrice: Cell[]): boolean {
+  const q = labeledQty.map(toNumber).filter((n): n is number => n !== undefined);
+  const p = labeledPrice.map(toNumber).filter((n): n is number => n !== undefined);
+  if (q.length < 2 || p.length < 2) return false;
+  const likeQty = (nums: number[]) => nums.filter((n) => n >= 100 && Number.isInteger(n)).length / nums.length;
+  const likePrice = (nums: number[]) => nums.filter((n) => n < 100 || !Number.isInteger(n)).length / nums.length;
+  return likePrice(q) >= 0.6 && likeQty(p) >= 0.6;
 }
 
 /** A price header with a quantity in it is a tier: "Unit FOB Price - Qty 1000", "Price @ 5k". */

@@ -117,7 +117,7 @@ describe("header detection by meaning, not position", () => {
       currency: "EUR",
       lines: [{ rawSku: "AB001-RED-M", description: "Chaqueta", tiers: [{ minQty: 1000, unitPrice: 12.5 }, { minQty: 5000, unitPrice: 11 }] }],
       terms: { payment: "50/50", leadTimeDays: 45 },
-      issues: [],
+      issues: [{ kind: "non-usd-currency", message: "The quotation uses EUR, not USD; amounts were not converted." }],
     });
   });
 
@@ -202,7 +202,7 @@ describe("tiers, discounts and issues", () => {
   test("a currency in the price header is used", async () => {
     const q = await parseQuotation([sheet("S", [["SKU", "Qty", "Unit price (EUR)"], ["AB001-RED-M", 100, 10]])], FAKE);
     expect(q.currency).toBe("EUR");
-    expect(q.issues).toEqual([]);
+    expect(q.issues).toEqual([{ kind: "non-usd-currency", message: "The quotation uses EUR, not USD; amounts were not converted." }]);
   });
 
   test("no quantity column: the tier starts at 1 and the user is told", async () => {
