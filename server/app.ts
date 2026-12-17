@@ -8,6 +8,7 @@ import { inngest } from "./inngest/client";
 import { functions } from "./inngest/functions";
 import * as assistant from "./modules/assistant";
 import * as catalog from "./modules/catalog";
+import * as quotes from "./modules/quotes";
 import * as suppliers from "./modules/suppliers";
 import { parseCsv, tablePdf } from "./platform/pdf";
 
@@ -31,6 +32,27 @@ export function createApp() {
       return c.json({ rows: await catalog.search(q, 200), total: await catalog.count() });
     })
     .get("/suppliers", async (c) => c.json(await suppliers.list()))
+
+    // Quotations
+    .post("/quotations", async (c) => {
+      const body = await c.req.parseBody();
+      const file = body.file;
+      if (!(file instanceof File)) return c.json({ error: "Send the spreadsheet as multipart field file." }, 400);
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        return c.json(await quotes.createFromXlsx(file.name, bytes), 201);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (message.includes(".xlsx") || message.includes("5 MB")) return c.json({ error: message }, 400);
+        throw err;
+      }
+    })
+    .get("/quotations", async (c) => c.json(await quotes.list()))
+    .get("/quotations/:id", async (c) => {
+      const q = await quotes.get(c.req.param("id"));
+      if (!q) return c.json({ error: "quotation not found" }, 404);
+      return c.json(q);
+    })
 
     // ⌘K
     .get("/navigate", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {

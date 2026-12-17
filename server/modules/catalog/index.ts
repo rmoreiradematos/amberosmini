@@ -1,6 +1,7 @@
 import { and, asc, eq, ilike, isNotNull, or, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { env } from "../../env";
+import type { MatchableProduct } from "./match";
 import { products } from "./schema";
 
 /**
@@ -8,7 +9,12 @@ import { products } from "./schema";
  * Every read is scoped to the brand using the app (ADR-002).
  */
 export type Product = typeof products.$inferSelect;
-export { match, normaliseSku, type MatchResult, type MatchStatus } from "./match";
+export { match, normaliseSku, type MatchResult, type MatchStatus, type MatchableProduct } from "./match";
+
+/** Every catalog row the SKU matcher may use (brand-scoped). */
+export async function matchableProducts(): Promise<MatchableProduct[]> {
+  return db().select({ brand: products.brand, sku: products.sku, name: products.name }).from(products).where(mine());
+}
 
 const mine = () => eq(products.brand, env.BRAND);
 
