@@ -37,8 +37,13 @@ export type ConvertResult = {
   alreadyConverted?: boolean;
 };
 
-function lineTotal(lines: PurchaseOrderLine[]): number {
-  return lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0);
+/**
+ * PO line total in major currency units, summed in integer cents so
+ * 0.1 + 0.2 is exactly 0.3 (never by summing IEEE floats).
+ */
+export function totalFromLines(lines: PurchaseOrderLine[]): number {
+  const cents = lines.reduce((s, l) => s + Math.round(l.quantity * l.unitPrice * 100), 0);
+  return cents / 100;
 }
 
 /** Scale offer quantities by the award share (split awards). */
@@ -184,7 +189,7 @@ export async function convert(negotiationId: string, idempotencyKey: string): Pr
         paymentTerms: award.offer.paymentTerms,
         instalments: award.offer.instalments,
         lines,
-        total: lineTotal(lines),
+        total: totalFromLines(lines),
         sharePct: award.sharePct,
         createdAt: now,
       };
@@ -265,7 +270,7 @@ export async function createIssued(input: CreateIssuedInput): Promise<PurchaseOr
   const poId = input.id ?? id();
   const createdAt = input.createdAt ?? new Date();
   const sharePct = input.sharePct ?? 100;
-  const total = lineTotal(input.lines);
+  const total = totalFromLines(input.lines);
   await db().insert(purchaseOrders).values({
     id: poId,
     negotiationId: input.negotiationId,

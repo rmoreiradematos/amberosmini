@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, index, integer, jsonb, pgSchema, real, text, timestamp } from "drizzle-orm/pg-core";
+import { boolean, check, index, integer, jsonb, numeric, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
 import type { MatchStatus } from "../catalog";
 import type { ColumnField } from "./dictionary";
 import type { Terms, Tier } from "./parse";
@@ -83,9 +83,12 @@ export const quotationTiers = quotesSchema.table(
     lineId: text("line_id")
       .notNull()
       .references(() => quotationLines.id),
-    minQty: real("min_qty").notNull(),
-    unitPrice: real("unit_price").notNull(),
-    discountPct: real("discount_pct"),
+    /** Fixtures and parsed quotes use whole units only. */
+    minQty: integer("min_qty").notNull(),
+    /** Unit price: numeric(14, 4) with mode "number" (ADR-026). */
+    unitPrice: numeric("unit_price", { precision: 14, scale: 4, mode: "number" }).notNull(),
+    /** Percentage: numeric(5, 2) with mode "number". */
+    discountPct: numeric("discount_pct", { precision: 5, scale: 2, mode: "number" }),
   },
   (t) => [
     index("quotation_tiers_line_idx").on(t.lineId),

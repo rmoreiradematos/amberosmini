@@ -11,6 +11,7 @@ export {
   listIssuedSince,
   createIssued,
   startOfUtcWeek,
+  totalFromLines,
   type PurchaseOrder,
   type ConvertResult,
   type CreateIssuedInput,

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, index, integer, jsonb, pgSchema, real, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { check, index, integer, jsonb, numeric, pgSchema, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
 /** The purchasing module owns this Postgres schema (ADR-008). */
 export const purchasingSchema = pgSchema("purchasing");
@@ -35,8 +35,10 @@ export const purchaseOrders = purchasingSchema.table(
     paymentTerms: text("payment_terms").notNull(),
     instalments: jsonb("instalments").$type<SnapshottedInstalment[]>().notNull(),
     lines: jsonb("lines").$type<PurchaseOrderLine[]>().notNull(),
-    total: real("total").notNull(),
-    sharePct: real("share_pct").notNull().default(100),
+    /** Money: numeric(14, 2) with mode "number" so callers keep getting JS numbers (ADR-026). */
+    total: numeric("total", { precision: 14, scale: 2, mode: "number" }).notNull(),
+    /** Percentage: numeric(5, 2) with mode "number". */
+    sharePct: numeric("share_pct", { precision: 5, scale: 2, mode: "number" }).notNull().default(100),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
