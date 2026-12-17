@@ -9,6 +9,7 @@ import { functions } from "./inngest/functions";
 import * as assistant from "./modules/assistant";
 import * as catalog from "./modules/catalog";
 import * as negotiation from "./modules/negotiation";
+import * as purchasing from "./modules/purchasing";
 import * as quotes from "./modules/quotes";
 import * as suppliers from "./modules/suppliers";
 import { parseCsv, tablePdf } from "./platform/pdf";
@@ -106,6 +107,29 @@ export function createApp() {
     .post("/negotiations", zValidator("json", negotiation.CreateNegotiationBodySchema), async (c) => {
       const body = c.req.valid("json");
       return c.json(await negotiation.create({ baseline: body.baseline, guidanceNote: body.guidanceNote, quotationId: body.quotationId }), 202);
+    })
+    .post("/negotiations/:id/purchase-orders", async (c) => {
+      const key = c.req.header("Idempotency-Key")?.trim();
+      if (!key) return c.json({ error: "Idempotency-Key header is required" }, 400);
+      try {
+        const result = await purchasing.convert(c.req.param("id"), key);
+        const status = result.replayed || result.alreadyConverted ? 200 : 201;
+        return c.json(result, status);
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 404 || status === 400 || status === 409) {
+          return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+        }
+        throw err;
+      }
+    })
+
+    // Purchase orders
+    .get("/purchase-orders", async (c) => c.json(await purchasing.list()))
+    .get("/purchase-orders/:id", async (c) => {
+      const po = await purchasing.get(c.req.param("id"));
+      if (!po) return c.json({ error: "purchase order not found" }, 404);
+      return c.json(po);
     })
 
     // ⌘K

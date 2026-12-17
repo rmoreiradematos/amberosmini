@@ -130,6 +130,69 @@ export async function setStatus(negotiationId: string, status: NegotiationStatus
     .where(eq(negotiations.id, negotiationId));
 }
 
+/**
+ * Locks the negotiation row inside an open transaction for PO conversion
+ * (ADR-006). Returns null when the id is missing.
+ */
+export async function lockRow(
+  negotiationId: string,
+  tx: Pick<ReturnType<typeof db>, "execute">,
+): Promise<{ id: string; status: NegotiationStatus; guidanceNote: string } | null> {
+  const result = await tx.execute(sql`
+    select id, status, guidance_note as "guidanceNote"
+    from negotiation.negotiations
+    where id = ${negotiationId}
+    for update
+  `);
+  const rows = (result as unknown as { rows: Array<{ id: string; status: NegotiationStatus; guidanceNote: string }> }).rows;
+  return rows[0] ?? null;
+}
+
+/** Marks a negotiation converted inside the caller's transaction. */
+export async function markConverted(
+  negotiationId: string,
+  tx: Pick<ReturnType<typeof db>, "update">,
+): Promise<void> {
+  await tx
+    .update(negotiations)
+    .set({ status: "converted", updatedAt: new Date() })
+    .where(eq(negotiations.id, negotiationId));
+}
+
+/**
+ * Latest supplier offer per supplier for scoring / conversion.
+ * When speaker rows share a supplier, the highest seq wins.
+ */
+export function latestSupplierOffers(
+  offers: Array<{ supplierId: string; speaker: "brand" | "supplier"; offer: Offer; seq: number }>,
+): Offer[] {
+  const latest = new Map<string, { offer: Offer; seq: number }>();
+  for (const row of offers) {
+    if (row.speaker !== "supplier") continue;
+    const prev = latest.get(row.supplierId);
+    if (!prev || row.seq > prev.seq) latest.set(row.supplierId, { offer: row.offer, seq: row.seq });
+  }
+  return [...latest.values()].map((v) => v.offer);
+}
+
+/** Offer rows for conversion, read through the caller's transaction after lockRow. */
+export async function listOfferRows(
+  negotiationId: string,
+  tx: Pick<ReturnType<typeof db>, "select">,
+): Promise<Array<{ supplierId: string; speaker: "brand" | "supplier"; offer: Offer; seq: number }>> {
+  const rows = await tx
+    .select({
+      supplierId: negotiationOffers.supplierId,
+      speaker: negotiationOffers.speaker,
+      offer: negotiationOffers.offer,
+      seq: negotiationOffers.seq,
+    })
+    .from(negotiationOffers)
+    .where(eq(negotiationOffers.negotiationId, negotiationId))
+    .orderBy(asc(negotiationOffers.seq));
+  return rows;
+}
+
 export async function load(negotiationId: string) {
   const [row] = await db().select().from(negotiations).where(eq(negotiations.id, negotiationId));
   return row ?? null;

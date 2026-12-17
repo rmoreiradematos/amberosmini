@@ -5,7 +5,7 @@ import { Badge, Empty, Page, Table, Td } from "../ui";
 type BestOffer = { supplierId: string; total: number };
 type NegotiationSummary = {
   id: string;
-  status: "pending" | "running" | "completed" | "failed";
+  status: "pending" | "running" | "completed" | "failed" | "converted";
   guidanceNote: string;
   createdAt: string;
   updatedAt: string;
@@ -17,6 +17,7 @@ const STATUS_TONE: Record<NegotiationSummary["status"], "gray" | "blue" | "green
   running: "blue",
   completed: "green",
   failed: "red",
+  converted: "green",
 };
 
 /** List of negotiation runs; open one for the live per-supplier transcript. */

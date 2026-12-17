@@ -8,8 +8,9 @@ import { queryClient, useApi } from "./lib";
 import { AskPage } from "./pages/ask";
 import { NegotiationPage } from "./pages/negotiation";
 import { NegotiationsPage } from "./pages/negotiations";
-import { Placeholder } from "./pages/placeholder";
 import { ProductsPage } from "./pages/products";
+import { PurchaseOrderPage } from "./pages/purchase-order";
+import { PurchaseOrdersPage } from "./pages/purchase-orders";
 import { QuotationPage } from "./pages/quotation";
 import { QuotationsPage } from "./pages/quotations";
 import { SuppliersPage } from "./pages/suppliers";
@@ -147,7 +148,8 @@ const routeTree = root.addChildren([
   createRoute({ getParentRoute: () => root, path: "/quotations/$id", component: QuotationPage }),
   page("/negotiations", NegotiationsPage),
   createRoute({ getParentRoute: () => root, path: "/negotiations/$id", component: NegotiationPage }),
-  page("/purchase-orders", () => <Placeholder title="Purchase orders" stage="Arrives with PO conversion (stage 6)." />),
+  page("/purchase-orders", PurchaseOrdersPage),
+  createRoute({ getParentRoute: () => root, path: "/purchase-orders/$id", component: PurchaseOrderPage }),
   createRoute({ getParentRoute: () => root, path: "/products", validateSearch: (s: Record<string, unknown>) => ({ q: text(s, "q") }), component: ProductsPage }),
   page("/suppliers", SuppliersPage),
   createRoute({ getParentRoute: () => root, path: "/ask", validateSearch: (s: Record<string, unknown>) => ({ q: text(s, "q") }), component: AskPage }),

@@ -4,7 +4,7 @@ import type { BaselineLine, Offer } from "./offer";
 /** The negotiation module owns this Postgres schema (ADR-008). */
 export const negotiationSchema = pgSchema("negotiation");
 
-export type NegotiationStatus = "pending" | "running" | "completed" | "failed";
+export type NegotiationStatus = "pending" | "running" | "completed" | "failed" | "converted";
 export type Speaker = "brand" | "supplier" | "system";
 
 /** One durable negotiation run (keyed by id for Inngest concurrency). */
