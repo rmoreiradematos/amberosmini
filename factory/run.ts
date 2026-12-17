@@ -77,6 +77,10 @@ if (process.argv.includes("--previews") || process.argv.includes("--stop-preview
 
 const cfg = Config.parse(process.env);
 
+/** What cards start from and are compared with: the remote's base branch when pull requests are on, else the local one. */
+const hasRemote = Bun.spawnSync(["git", "remote", "get-url", cfg.FACTORY_REMOTE], { cwd: repo }).exitCode === 0;
+const baseRef = cfg.FACTORY_OPEN_PR && hasRemote ? `${cfg.FACTORY_REMOTE}/${cfg.FACTORY_BASE_BRANCH}` : cfg.FACTORY_BASE_BRANCH;
+
 const check: Check = async (dir) => {
   const p = Bun.spawn(["bun", "run", "check"], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, MODEL_BRAND: "fake", MODEL_SUPPLIER: "fake", MODEL_PARSER: "fake", MODEL_ASSISTANT: "fake", INNGEST_DEV: "true" } });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
@@ -117,7 +121,8 @@ const pausedFile = jsonFile<{ cardId?: string; resetsAt?: number }>("paused.json
 const deps: Deps = {
   board: notionBoard({ token: cfg.NOTION_TOKEN, database: cfg.NOTION_DATABASE, statusProperty: cfg.NOTION_STATUS_PROPERTY }),
   agent: claudeCode(cfg.CLAUDE_BIN),
-  git: localGit(repo, { base: cfg.FACTORY_BASE_BRANCH, worktrees: resolve(repo, "..", "amberosmini-worktrees") }),
+  // Cards start from the base branch as it is on GitHub (fetched before each card), not from the local checkout.
+  git: localGit(repo, { base: baseRef, remote: cfg.FACTORY_OPEN_PR ? cfg.FACTORY_REMOTE : undefined, worktrees: resolve(repo, "..", "amberosmini-worktrees"), log: (m) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`) }),
   cop,
   check,
   lists: { todo: cfg.FACTORY_LIST_TODO, doing: cfg.FACTORY_LIST_DOING, review: cfg.FACTORY_LIST_REVIEW, blocked: cfg.FACTORY_LIST_BLOCKED },
@@ -127,7 +132,7 @@ const deps: Deps = {
   prOpened: (cardId, url, security) => (reviewState.set(cardId, { pr: url, security }), saveReviewState()),
   security: cfg.FACTORY_SECURITY ? cloudflareSecurity({ home: resolve(repo, ".factory"), agent: claudeCode(cfg.CLAUDE_BIN), model: cfg.FACTORY_SECURITY_MODEL, failOn: cfg.FACTORY_SECURITY_FAIL_ON }) : undefined,
   progress,
-  base: cfg.FACTORY_BASE_BRANCH,
+  base: baseRef,
   prs: cfg.FACTORY_OPEN_PR ? githubCli({ base: cfg.FACTORY_BASE_BRANCH, remote: cfg.FACTORY_REMOTE, gh: cfg.GH_BIN }) : undefined,
   log: (m) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`),
 };

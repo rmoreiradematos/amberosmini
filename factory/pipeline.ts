@@ -20,7 +20,7 @@ export type Deps = {
 };
 
 export type Stage = "build" | "checks" | "review" | "commit" | "security";
-export type Progress = { done: Stage[]; sessionId?: string; summary?: string; sha?: string; reviewNits?: string[]; cost?: number; pausedUntil?: number };
+export type Progress = { done: Stage[]; sessionId?: string; summary?: string; sha?: string; reviewNits?: string[]; cost?: number; pausedUntil?: number; lastBlock?: string };
 export interface ProgressStore {
   get(cardId: string): Progress | undefined;
   set(cardId: string, p: Progress): void;
@@ -44,6 +44,7 @@ const CODER_SYSTEM = `You are an engineer in a software factory. A card on the t
 - Write the test first when you add or change behaviour; tests live in tests/.
 - Never edit or delete an existing test to make it pass. If one is wrong, stop and say why.
 - Change only what the card asks for.
+- Don't leave scratch, debug or temporary files behind; delete anything you created only to investigate.
 - Run \`bun run check\` before you finish. Don't commit; the factory commits.
 - End with a short summary: what you changed, how you tested it, anything left open.`;
 
@@ -51,7 +52,8 @@ const REVIEWER_SYSTEM = `You review a change made by another agent for a card. Y
 Look at \`git diff\` (staged and unstaged) and the card. Answer with JSON only, no prose:
 {"approve": boolean, "findings": [{"severity": "blocking" | "nit", "category": string, "file": string, "message": string}]}
 Use category from: rewrote-test, missing-test, boundary-violation, type-safety, scope-creep, missing-migration, destructive-migration, bug, naming, other.
-Blocking means it must be fixed before a person reviews it: a bug, a missing test for new behaviour, an existing test weakened, a module boundary crossed.`;
+Blocking means it must be fixed before a person reviews it: a bug, a missing test for new behaviour, an existing test weakened, a module boundary crossed, a stray scratch or debug file.
+The factory already ran \`bun run check\` (typecheck and every test) and it passed. Don't block because you couldn't run tests yourself; judge the code. Notes that don't need a change are nits.`;
 
 const slug = (s: string) =>
   s
@@ -96,6 +98,9 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
   const store = d.progress ?? memoryProgress();
   const p: Progress = store.get(card.id) ?? { done: [] };
   const resuming = p.done.length > 0 || !!p.sessionId;
+  // Why the last attempt was blocked, if it was: the retry starts from that attempt, not from nothing.
+  const lastBlock = p.lastBlock;
+  p.lastBlock = undefined;
   const save = () => store.set(card.id, p);
   const did = (stage: Stage) => p.done.includes(stage);
   const finish = (stage: Stage) => {
@@ -109,8 +114,11 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
   await d.board.comment(card.id, resuming ? `▶️ Resuming after the usage limit, from “${["build", "checks", "review", "commit", "security"].find((s) => !did(s as Stage)) ?? "pull request"}”.` : `🏭 Picked up by the factory. Working on branch \`${branch}\`.`);
   log(`${resuming ? "↻" : "→"} ${card.name} (${branch})`);
 
+  let attemptDir: string | undefined;
   try {
-    const dir = await d.git.worktree(branch);
+    // A card starting over builds on the latest base; a resumed one keeps its worktree as it was.
+    const dir = await d.git.worktree(branch, { fresh: !resuming });
+    attemptDir = dir;
     const rules = d.cop.prompt();
     /** Every agent call goes through here: a usage limit saves the session and pauses the card. */
     const call = async (req: Parameters<Deps["agent"]>[0]) => {
@@ -129,7 +137,11 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
     if (!did("build")) {
       const run = p.sessionId
         ? await coder(`You were stopped by the usage limit in the middle of this card. Continue from where you were; the worktree has your work so far. Finish the card and run \`bun run check\`.\n\n${ticket(card)}`, p.sessionId)
-        : await coder(ticket(card));
+        : await coder(
+            lastBlock
+              ? `This card was tried before and blocked. The worktree has that attempt (committed as "WIP (blocked)"). Fix what blocked it rather than starting over, and make sure the whole card is done.\n\nWhy it was blocked:\n${lastBlock.slice(0, 4000)}\n\n${ticket(card)}`
+              : ticket(card),
+          );
       if (!run.ok) throw new Error(`The coder stopped: ${run.text.slice(0, 500)}`);
       p.summary = run.text;
       finish("build");
@@ -267,7 +279,13 @@ export async function processCard(card: Card, d: Deps): Promise<"review" | "bloc
       return "paused";
     }
     const message = (e as Error).message;
-    store.clear(card.id);
+    // Keep the attempt: commit whatever the agents wrote, so a retry continues from it instead of throwing it away.
+    if (attemptDir) {
+      try {
+        if ((await d.git.changes(attemptDir)).changed.length) await d.git.commitAll(attemptDir, `WIP (blocked): ${card.name}\n\n${message.split("\n")[0]!.slice(0, 200)}\n\nCard: ${card.url}`);
+      } catch {}
+    }
+    store.set(card.id, { done: [], lastBlock: message });
     await d.board.comment(card.id, `⛔ Blocked: ${message}\n\nThe work so far is on \`${branch}\`. Edit the card and move it back to To Do to retry.`);
     await d.board.move(card.id, d.lists.blocked);
     log(`  ✗ blocked: ${message.split("\n")[0]}`);

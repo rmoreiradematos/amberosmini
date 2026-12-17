@@ -125,3 +125,11 @@ Short architecture decision records. Each one states the decision, why, what it 
 **Decision.** `bun run check` runs `bun run db:drift` (`scripts/db-drift.ts`). It copies `drizzle/` into a temporary folder and runs `drizzle-kit generate` there with the repo's own config. If a migration comes out, the check fails and names the schema files that drifted, mapping each statement to the module whose `pgSchema(...)` it acts on, with the SQL that was missing. If drizzle-kit fails or would ask a question (a rename), the check fails too. The committed `drizzle/` folder is never touched; the fix is `bun run db:generate` and committing the migration with the schema change.
 
 **Consequences.** Drift is caught on the card that caused it, without a database. Each check costs one drizzle-kit run (about a second). It trusts drizzle-kit's snapshots in `drizzle/meta`: a hand-edited migration that doesn't match its snapshot isn't caught here.
+
+## ADR-016: Cards start from the remote's main, and stale branches start over
+
+**Context.** Cards were built from the local `main`. After pull requests were merged on GitHub, new cards didn't see them until someone pulled, and branches left by interrupted runs kept an old base.
+
+**Decision.** The factory fetches `origin/main` before each card and starts the card from it. A card branch with no commits of its own is recreated from that base; one with commits is kept; a card resumed after a usage-limit pause is left as it was. Diffs compare with the fork point.
+
+**Consequences.** Nobody has to pull or clean worktrees by hand for the factory. Uncommitted leftovers of a failed run are discarded when its card starts over, which is the point: they were built on an old base.

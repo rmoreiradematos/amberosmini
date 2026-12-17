@@ -35,6 +35,10 @@ Every change goes through [Cloudflare's security-audit skill](https://github.com
 - The skill is cloned once into `.factory/security-audit-skill`, pinned to one commit, outside every worktree, so a change can't edit the instructions that review it.
 - `FACTORY_SECURITY_MODEL` (default `opus`; the skill recommends the strongest model) and `FACTORY_SECURITY_FAIL_ON` (default `high`). A threat model file (`THREAT-MODEL.md`, see the skill's docs) makes the review sharper; write it as the owner.
 
+## Cards start from what is on GitHub
+
+Before a card starts (or starts over), the factory fetches `origin/main` and builds the card on it, so a card always sees the pull requests merged before it, even if the local checkout wasn't pulled. A card branch with no commits of its own (leftovers of an interrupted or blocked run on an older main) is recreated from the latest `origin/main`; a branch with commits is kept. A card resumed after a usage-limit pause keeps its worktree exactly as it was. Diffs and the security review compare a card with the point where it forked, so later merges never show up as the card's changes.
+
 ## When the usage limit runs out
 
 Every finished stage of a card (build, checks, review, commit, security) is written to `.factory/progress.json`. When the plan's usage limit stops an agent, the card stays in Doing with a "⏸ Paused" comment, the factory stops taking new cards, waits until the reset time Claude reports (or `FACTORY_LIMIT_RETRY_MINUTES`, default 30, when it doesn't say), and resumes that card from the stage where it stopped. An interrupted build continues its own Claude Code session (`--resume`), with everything it had read and done. Restarting the factory keeps all of this: `.factory/paused.json` says which card to resume.

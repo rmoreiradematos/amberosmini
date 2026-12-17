@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Agent, AgentRequest } from "../factory/agent";
@@ -42,9 +42,10 @@ const card = (n: number, name = `Add feature ${n}`): Card => ({ id: `c${n}`, sho
 const approve = JSON.stringify({ approve: true, findings: [{ severity: "nit", category: "naming", message: "Consider a shorter name." }] });
 
 let r: Awaited<ReturnType<typeof repo>>;
+// Generous: these tests make real git repos, and the factory's own check runs them while agents work.
 beforeEach(async () => {
   r = await repo();
-});
+}, 30_000);
 
 function deps(over: Partial<Deps> & { agent: Agent }) {
   const b = fakeBoard();
@@ -305,7 +306,8 @@ describe("security review (mandatory)", () => {
     }
   });
 
-  test("the real Cloudflare skill: packet, read-only reviewer, gate", async () => {
+  // Downloads the skill from GitHub: opt in with FACTORY_NETWORK_TESTS=1, so offline or busy runs of \`bun run check\` don't flake.
+  test.skipIf(!process.env.FACTORY_NETWORK_TESTS)("the real Cloudflare skill: packet, read-only reviewer, gate", async () => {
     const { cloudflareSecurity } = await import("../factory/security");
     const git = localGit(r.dir, { base: "main", worktrees: r.worktrees });
     const dir = await git.worktree("card/sec-real");
@@ -408,5 +410,59 @@ describe("commits in a real worktree", () => {
     writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
     expect((await git.changes(dir)).changed).toEqual(["a.ts"]);
     expect(await git.commitAll(dir, "a")).toMatch(/^[0-9a-f]{7,}$/);
+  });
+});
+
+describe("cards start from the latest base", () => {
+  test("a stale branch with no commits of its own is recreated from the remote's latest main; one with commits is kept", async () => {
+    const remote = join(r.dir, "..", "origin.git");
+    await sh(r.dir, "git", "init", "-q", "--bare", remote);
+    await sh(r.dir, "git", "remote", "add", "origin", remote);
+    await sh(r.dir, "git", "push", "-q", "origin", "main");
+    await sh(r.dir, "git", "fetch", "-q", "origin");
+    const git = localGit(r.dir, { base: "origin/main", remote: "origin", worktrees: r.worktrees });
+
+    // Overnight: two cards got worktrees on the old main; one has leftovers only, one committed.
+    const stale = await git.worktree("card/a-stale");
+    writeFileSync(join(stale, "leftover.ts"), "partial\n");
+    const done = await git.worktree("card/b-done");
+    writeFileSync(join(done, "b.ts"), "export const b = 1;\n");
+    await git.commitAll(done, "b");
+
+    // Meanwhile a PR is merged on GitHub (another clone pushes to the remote).
+    const other = join(r.dir, "..", "other");
+    await sh(r.dir, "git", "clone", "-q", "-b", "main", remote, other);
+    writeFileSync(join(other, "merged.ts"), "export const merged = true;\n");
+    await sh(other, "git", "add", "-A");
+    await sh(other, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "merged PR");
+    await sh(other, "git", "push", "-q", "origin", "main");
+
+    const again = await git.worktree("card/a-stale", { fresh: true });
+    expect(existsSync(join(again, "merged.ts"))).toBe(true); // built on what GitHub has now
+    expect(existsSync(join(again, "leftover.ts"))).toBe(false);
+
+    const kept = await git.worktree("card/b-done", { fresh: true });
+    expect(await sh(kept, "git", "log", "-1", "--format=%s")).toBe("b"); // its commit is not thrown away
+    expect((await git.changes(kept)).changed).toEqual(["b.ts"]); // compared with where it forked, not with the newer main
+  });
+});
+
+describe("blocked cards", () => {
+  test("a blocked attempt is committed as WIP, and the retry continues from it with the reason", async () => {
+    const prompts: string[] = [];
+    const block = JSON.stringify({ approve: false, findings: [{ severity: "blocking", category: "bug", message: "Off by one in the loop." }] });
+    const m = new Map<string, unknown>();
+    const store = { get: (id: string) => m.get(id) as never, set: (id: string, p: unknown) => void m.set(id, structuredClone(p)), clear: (id: string) => void m.delete(id) };
+    const { d } = deps({ agent: scripted([block, block, approve], (req) => prompts.push(req.prompt)), progress: store });
+    expect(await processCard(card(1), d)).toBe("blocked");
+    const log1 = await sh(r.dir, "git", "log", "-1", "--format=%s", branchFor(card(1)));
+    expect(log1).toBe("WIP (blocked): Add feature 1");
+
+    expect(await processCard(card(1), d)).toBe("review");
+    const retry = prompts.find((p) => p.startsWith("This card was tried before"))!;
+    expect(retry).toContain("Off by one in the loop.");
+    // The WIP commit is kept (the branch has commits of its own), so the earlier files are still there.
+    expect(existsSync(join(r.worktrees, branchFor(card(1)).replace(/[^a-z0-9-]+/gi, "-"), "feature-1.ts"))).toBe(true);
+    expect(m.has("c1")).toBe(false);
   });
 });
