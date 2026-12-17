@@ -19,6 +19,8 @@ const RULE_TEXT: Record<string, string> = {
   "type-safety": "No `any`, no non-null assertions on data from outside the function, no casts to silence the compiler.",
   "scope-creep": "Change only what the card asks for. Note anything else you noticed in your summary instead of doing it.",
   "missing-migration": "When you change a Drizzle schema, generate the migration with `bunx drizzle-kit generate` in the same change.",
+  "destructive-migration":
+    "Migrations never drop, rename or retype a table or column, or make a column NOT NULL without a default: expand first, migrate data, contract in a later card. Only when the card asks for a destructive change, add `-- destructive: <reason>` to the migration.",
   "typecheck": "Run `bun run typecheck` before you finish and fix every error.",
   "failing-test": "Run `bun run check` before you finish; don't stop while a test fails.",
 };
@@ -29,6 +31,7 @@ export function ruleFor(signature: string) {
 
 /** A check's output → the kind of failure it is. */
 export function signatureOfCheck(output: string): string {
+  if (/destructive migration blocked/.test(output)) return "destructive-migration";
   if (/error TS\d+/.test(output)) return "typecheck";
   if (/\(fail\)|✗| fail\b/.test(output)) return "failing-test";
   return "check-failed";

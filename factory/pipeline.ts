@@ -20,7 +20,7 @@ const CODER_SYSTEM = `You are an engineer in a software factory. A card on the t
 const REVIEWER_SYSTEM = `You review a change made by another agent for a card. You can't edit files.
 Look at \`git diff\` (staged and unstaged) and the card. Answer with JSON only, no prose:
 {"approve": boolean, "findings": [{"severity": "blocking" | "nit", "category": string, "file": string, "message": string}]}
-Use category from: rewrote-test, missing-test, boundary-violation, type-safety, scope-creep, missing-migration, bug, naming, other.
+Use category from: rewrote-test, missing-test, boundary-violation, type-safety, scope-creep, missing-migration, destructive-migration, bug, naming, other.
 Blocking means it must be fixed before a person reviews it: a bug, a missing test for new behaviour, an existing test weakened, a module boundary crossed.`;
 
 const slug = (s: string) =>
