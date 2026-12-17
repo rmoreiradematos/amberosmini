@@ -182,10 +182,13 @@ export async function resolve(text: string, only?: Module, raw = text): Promise<
     }
   }
 
-  if (wantsPo || poId) {
+  if (wantsPo || poId || uuid) {
     const all = await purchasing.list();
     for (const p of all) {
-      const byId = poId && p.id.toLowerCase() === poId.toLowerCase();
+      // Convert-to-PO mints UUID ids; CoS seeds may still use po_* — accept both.
+      const byId =
+        (poId && p.id.toLowerCase() === poId.toLowerCase()) ||
+        (uuid && p.id.toLowerCase() === uuid.toLowerCase());
       const bySupplier = !!supplierHint && p.supplierId === `sup_${supplierHint}`;
       if (!byId && !(wantsPo && bySupplier)) continue;
       add({
