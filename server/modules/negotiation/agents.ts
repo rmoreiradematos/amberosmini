@@ -5,6 +5,7 @@ import { env } from "../../env";
 import { resolveModel } from "../../ai/models";
 import { InstalmentSchema, OfferLineSchema, OfferSchema, type BaselineLine, type Offer } from "./offer";
 import { assertAboveFloor, getPersona, type Persona, type SupplierId } from "./personas";
+import type { Recommendation } from "./score";
 
 /** Tool input is the offer without supplierId — the agent identity supplies that. */
 const OfferBodySchema = z.object({
@@ -194,4 +195,68 @@ export async function negotiate(opts: {
   });
 
   return { opening, brandCounter, concession };
+}
+
+/** Payload the brand agent sees — every number the explanation must be able to cite. */
+export function recommendationExplainPrompt(recommendation: Recommendation): string {
+  const weights = recommendation.weights;
+  const weightLine = `Weights: landed cost ${pct(weights.landedCost)}, lead time ${pct(weights.leadTime)}, quality ${pct(weights.quality)}, payment cash ${pct(weights.paymentCash)}, fulfilment ${pct(weights.fulfilment)}.`;
+  const awards = recommendation.awards
+    .map((a) => `${a.supplierId} at ${a.sharePct}%`)
+    .join(", ");
+  const scoreLines = recommendation.scores.map((s) => {
+    const m = s.metrics;
+    return (
+      `${s.supplierId}: landedCostPerUnit=${m.landedCostPerUnit.toFixed(4)}, ` +
+      `leadTimeDays=${m.leadTimeDays}, quality=${m.quality}, ` +
+      `paymentCashImpact=${m.paymentCashImpact.toFixed(2)}, fulfilmentPct=${m.fulfilmentPct}, ` +
+      `total=${s.total.toFixed(4)}, eligible=${s.eligible}`
+    );
+  });
+  return [
+    `Recommendation kind: ${recommendation.kind}.`,
+    `Awards: ${awards || "none"}.`,
+    `Package totalScore: ${recommendation.totalScore.toFixed(4)}.`,
+    weightLine,
+    "Per-supplier scores:",
+    ...scoreLines,
+  ].join("\n");
+}
+
+function pct(n: number): string {
+  return `${(n * 100).toFixed(1)}%`;
+}
+
+export function explainInstructions(guidanceNote: string): string {
+  const guidance = guidanceNote.trim() || "Balance landed cost, lead time, quality and payment terms.";
+  return [
+    "You are the brand negotiator explaining a sourcing recommendation.",
+    "The winner was chosen by deterministic scoring — you do not change it.",
+    `Guidance from the sourcing manager: ${guidance}`,
+    "Write a short plain-English explanation that cites the concrete numbers you were given",
+    "(landed cost per unit, lead time days, quality, payment cash impact, fulfilment, weights and share percentages).",
+    "Do not invent numbers that are not in the score payload.",
+  ].join(" ");
+}
+
+/**
+ * Brand agent narrates the recommendation using the score numbers it is given
+ * (ADR-005). Arithmetic stays in code; the model only writes prose.
+ */
+export async function explainRecommendation(opts: {
+  guidanceNote: string;
+  recommendation: Recommendation;
+}): Promise<string> {
+  const agent = new Agent({
+    id: "brand-explainer",
+    name: "Brand explainer",
+    instructions: explainInstructions(opts.guidanceNote),
+    model: resolveModel(env.MODEL_BRAND),
+  });
+  const res = await agent.generate(
+    `Explain this recommendation. Cite the numbers.\n\n${recommendationExplainPrompt(opts.recommendation)}`,
+  );
+  const text = typeof res.text === "string" ? res.text.trim() : "";
+  if (!text) throw new Error("Brand agent returned an empty explanation");
+  return text;
 }

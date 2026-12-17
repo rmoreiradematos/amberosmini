@@ -15,6 +15,17 @@ type Line = {
   excluded: boolean;
 };
 type Terms = { payment?: string; leadTimeDays?: number };
+type ScoreWeights = {
+  landedCost: number;
+  leadTime: number;
+  quality: number;
+  paymentCash: number;
+  fulfilment: number;
+};
+type Guidance = {
+  weights: ScoreWeights;
+  constraints: { maxLeadTimeDays?: number };
+};
 type Quotation = {
   id: string;
   fileName: string;
@@ -22,11 +33,24 @@ type Quotation = {
   currency: string;
   terms: Terms;
   guidanceNote: string;
+  guidance?: Guidance;
   lines: Line[];
   issues: Issue[];
   readyToNegotiate: boolean;
   createdAt: string;
 };
+
+const WEIGHT_LABELS: { key: keyof ScoreWeights; label: string }[] = [
+  { key: "landedCost", label: "Landed cost" },
+  { key: "leadTime", label: "Lead time" },
+  { key: "quality", label: "Quality" },
+  { key: "paymentCash", label: "Payment cash" },
+  { key: "fulfilment", label: "Fulfilment" },
+];
+
+function formatWeightPct(n: number) {
+  return `${Math.round(n * 1000) / 10}%`;
+}
 
 const MATCH_TONE: Record<Match["status"], Tone> = {
   exact: "green",
@@ -140,6 +164,21 @@ export function QuotationPage() {
           className="w-full resize-y rounded-lg border border-edge bg-white px-3 py-2 text-[13px] outline-none focus:border-ink/40"
         />
         <div className="mt-1 text-[12px] text-muted">{saveGuidance.isPending ? "Saving…" : "Saved when you leave the field."}</div>
+        {q.guidance && (
+          <div className="mt-3 rounded-lg border border-edge bg-black/[0.02] px-3 py-2.5" data-testid="guidance-weights">
+            <div className="mb-1.5 text-[12px] font-medium text-muted">Score weights from this note</div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-ink">
+              {WEIGHT_LABELS.map(({ key, label }) => (
+                <span key={key}>
+                  {label} <span className="font-mono text-muted">{formatWeightPct(q.guidance!.weights[key])}</span>
+                </span>
+              ))}
+            </div>
+            {q.guidance.constraints.maxLeadTimeDays != null && (
+              <div className="mt-1.5 text-[12px] text-muted">Hard constraint: max lead time {q.guidance.constraints.maxLeadTimeDays} days</div>
+            )}
+          </div>
+        )}
       </label>
 
       <Table head={["Raw SKU", "Matched", "Status", "Tiers", "Action"]}>
