@@ -18,7 +18,7 @@ import * as quotes from "../quotes";
 import * as suppliers from "../suppliers";
 import * as guard from "./guard";
 
-export const MODULES = ["Quotations", "Negotiations", "Purchase orders", "Products", "Suppliers", "Chief of Staff"] as const;
+export const MODULES = ["Quotes", "Negotiations", "Orders", "Products", "Partners", "Chief of Staff"] as const;
 export type Module = (typeof MODULES)[number];
 export type Destination = { title: string; subtitle: string; url: string; module: Module; score: number; via: "rules" | "model" };
 
@@ -26,11 +26,11 @@ const { fold, words } = guard;
 
 type Page = { title: string; subtitle: string; url: string; module: Module; keys: string };
 const PAGES: Page[] = [
-  { title: "Quotations", subtitle: "Upload and review supplier quotations", url: "/", module: "Quotations", keys: "new quotation quotations quote upload xlsx spreadsheet planilha cotacao orcamento enviar subir start begin review" },
-  { title: "Negotiations", subtitle: "Agents negotiating with suppliers", url: "/negotiations", module: "Negotiations", keys: "negotiations negotiation negotiate offers offer deals counter negociacao negociacoes ofertas winner recommendation" },
-  { title: "Purchase orders", subtitle: "POs issued from negotiations", url: "/purchase-orders", module: "Purchase orders", keys: "purchase orders pos po issued pedidos compra ordens" },
+  { title: "Quotes", subtitle: "Upload and review supplier quotations", url: "/", module: "Quotes", keys: "quotes quote quotation quotations new upload xlsx spreadsheet planilha cotacao orcamento enviar subir start begin review" },
+  { title: "Negotiations", subtitle: "Agents negotiating with partners", url: "/negotiations", module: "Negotiations", keys: "negotiations negotiation negotiate offers offer deals counter negociacao negociacoes ofertas winner recommendation" },
+  { title: "Orders", subtitle: "Purchase orders issued from negotiations", url: "/purchase-orders", module: "Orders", keys: "orders order purchase orders pos po issued pedidos compra ordens" },
   { title: "Products", subtitle: "The catalog: SKUs and styles", url: "/products", module: "Products", keys: "products product catalog sku skus style styles produtos catalogo" },
-  { title: "Suppliers", subtitle: "Quality, lead time, payment terms", url: "/suppliers", module: "Suppliers", keys: "suppliers supplier vendors factories fornecedores fornecedor fabricas quality lead time payment terms" },
+  { title: "Partners", subtitle: "Quality, lead time, payment terms", url: "/suppliers", module: "Partners", keys: "partners partner suppliers supplier vendors factories fornecedores fornecedor fabricas quality lead time payment terms" },
   { title: "Chief of Staff", subtitle: "Ask anything; tables and CSV", url: "/ask", module: "Chief of Staff", keys: "chief of staff ask question chat assistant agent report reports relatorio pergunta perguntar" },
 ];
 
@@ -129,18 +129,18 @@ export async function resolve(text: string, only?: Module, raw = text): Promise<
   }
 
   // A supplier by number: "supplier 2", "s2", "fornecedor 3".
-  const supNum = typed.match(/\b(?:supplier|fornecedor|s)\s*([123])\b/);
+  const supNum = typed.match(/\b(?:supplier|partner|fornecedor|s)\s*([123])\b/);
   if (supNum) {
     const s = await suppliers.get(`sup_${supNum[1]}`);
-    if (s) add({ title: s.name, subtitle: `Quality ${s.quality} · ${s.leadTimeDays} days · ${s.paymentTerms}`, url: "/suppliers", module: "Suppliers", score: 12 });
+    if (s) add({ title: s.name, subtitle: `Quality ${s.quality} · ${s.leadTimeDays} days · ${s.paymentTerms}`, url: "/suppliers", module: "Partners", score: 12 });
   }
 
   const wantsQuote = /\b(quotation|quote|cotacao|orcamento)\b/.test(typed);
   const wantsNego = /\b(negotiation|negociacao)\b/.test(typed);
-  const wantsPo = /\b(po|pos|purchase[\s-]?order|pedido|pedidos)\b/.test(typed);
+  const wantsPo = /\b(po|pos|purchase[\s-]?orders?|orders|pedido|pedidos)\b/.test(typed);
   const uuid = typed.match(/\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i)?.[1];
   const poId = typed.match(/\b(po_[a-z0-9]+)\b/i)?.[1];
-  const supplierHint = typed.match(/\b(?:supplier|fornecedor|s)\s*([123])\b/)?.[1];
+  const supplierHint = typed.match(/\b(?:supplier|partner|fornecedor|s)\s*([123])\b/)?.[1];
 
   if (wantsQuote || uuid) {
     const all = await quotes.list();
@@ -157,7 +157,7 @@ export async function resolve(text: string, only?: Module, raw = text): Promise<
         title: q.supplier ? `${q.fileName} · ${q.supplier}` : q.fileName,
         subtitle: `Quotation · ${q.lineCount} lines · ${q.currency}`,
         url: `/quotations/${q.id}`,
-        module: "Quotations",
+        module: "Quotes",
         score: byId ? 22 : 14,
       });
     }
@@ -196,7 +196,7 @@ export async function resolve(text: string, only?: Module, raw = text): Promise<
         title: p.id,
         subtitle: `${p.supplierName ?? p.supplierId} · $${p.total.toFixed(2)} · ${p.status}`,
         url: `/purchase-orders/${p.id}`,
-        module: "Purchase orders",
+        module: "Orders",
         score: byId ? 22 : 14,
       });
     }

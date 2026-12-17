@@ -1,3 +1,4 @@
+import { traceInngest } from "../platform/log";
 import { inngest } from "./client";
 
 /**
@@ -9,7 +10,8 @@ export const onPoCreated = inngest.createFunction(
     id: "po-created-notify-supplier",
     triggers: [{ event: "po/created" }],
   },
-  async ({ event, step }) => {
+  async ({ event, step }) =>
+    traceInngest("po-created-notify-supplier", event.name, async () => {
     const data = event.data as { purchaseOrderId?: string; supplierId?: string };
     const purchaseOrderId = String(data.purchaseOrderId ?? "");
     const supplierId = String(data.supplierId ?? "");
@@ -21,5 +23,5 @@ export const onPoCreated = inngest.createFunction(
     });
 
     return { ok: true, purchaseOrderId, notified: true, detail: notified };
-  },
+    }),
 );

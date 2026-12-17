@@ -25,7 +25,7 @@ Modular monolith: each module owns its Postgres schema and exposes a small API; 
 ```mermaid
 flowchart LR
   subgraph web["Web (Vite + React + TanStack)"]
-    pages[Quotations · Negotiations · POs]
+    pages[Quotes · Negotiations · Orders · Partners]
     assistant[Chief of Staff · ⌘K]
   end
 
@@ -80,6 +80,12 @@ Schema changes on `main` ship with migrations under `drizzle/`. Card branches ch
 
 Open http://localhost:5173. The Inngest UI at http://localhost:8288 shows each function run, step, retry and `waitForEvent` (curveball).
 
+### Logs
+
+`docker compose up -d logs` starts [OpenObserve](https://openobserve.ai) on http://127.0.0.1:5080. With `OPENOBSERVE_URL` set, every JSON line from the API (HTTP, Inngest, model calls, and browser events posted to `/api/logs`) is copied there. The stream is `amberosmini`. Login is `ZO_ROOT_USER_EMAIL` / `ZO_ROOT_USER_PASSWORD` (default `root@example.com` / `LocalDev-Aa1`).
+
+On a Cursor VM, publish the UI with `ngrok http 5080` only after changing that password. Leaving `OPENOBSERVE_URL` empty keeps the lines on stdout and in the Activity panel.
+
 Set in `.env` for local Inngest:
 
 ```
@@ -112,7 +118,7 @@ The challenge includes four fixtures; reviewers may upload a fifth, unseen file.
 
 1. **Prepare the file** — XLSX only. Keep supplier letterhead, merged cells and multi-sheet tiers; the parser is built for those patterns, not for a single clean CSV export.
 2. **Start the stack** — `bun run db:up`, `bun run seed`, `MODEL_*=fake bun dev` (fake models make negotiation fast and free).
-3. **Upload** — Quotations → drop the file (or use the file input). Parsing runs synchronously on upload; large sheets may take a few seconds.
+3. **Upload** — Quotes → drop the file (or use the file input). Parsing runs synchronously on upload; large sheets may take a few seconds. The sidebar uses Amber’s module names; what this build runs versus what the Amber demo shows is in [docs/AMBER-PARITY.md](docs/AMBER-PARITY.md).
 4. **Review** — Open the quotation. Check **Issues** (swapped price/qty, formula mismatches, unknown headers). Resolve **ambiguous** SKUs with the dropdown; **exclude** unmatched lines you do not want on the PO.
 5. **Guidance note** — Add priorities ("favour lead time", "30-day deadline"). Weights and hard constraints are shown back before you negotiate.
 6. **Negotiate** — Start negotiation when the page says you are ready. Watch the transcript and the Inngest run. After round 1, use **Supplier 2 can only fulfill 60%. Re-evaluate** to send the curveball.

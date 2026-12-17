@@ -12,6 +12,14 @@ const EnvSchema = z
     INNGEST_DEV: z.stringbool().default(true),
     /** The brand using the app. The catalog is scoped to it (ADR-002). */
     BRAND: z.string().default("valden"),
+    /** Stdout JSON logs: debug, info, warn, error. */
+    LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+    /** When set, the same JSON lines are posted to a local OpenObserve. Empty means stdout only. */
+    OPENOBSERVE_URL: z.string().optional(),
+    OPENOBSERVE_USER: z.string().default("root@example.com"),
+    OPENOBSERVE_PASSWORD: z.string().optional(),
+    OPENOBSERVE_ORG: z.string().default("default"),
+    OPENOBSERVE_STREAM: z.string().default("amberosmini"),
     /** Models per role: "<provider>/<model-id>" or "fake" (deterministic, no network). */
     MODEL_BRAND: z.string().default("fake"),
     MODEL_SUPPLIER: z.string().default("fake"),

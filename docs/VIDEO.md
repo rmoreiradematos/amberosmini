@@ -14,7 +14,7 @@ Timing is approximate; pad with silence while uploads or Inngest steps finish.
 >
 > AmberOS mini is a modular monolith for that loop: parse and match, negotiate with agents, score deterministically, convert to PO. A Chief of Staff and command-K sit on top for questions and navigation.
 
-**Show** Home / sidebar: Quotations, Negotiations, Purchase orders, Suppliers. Mention ⌘K briefly (do not deep-dive yet).
+**Show** Home / sidebar: Quotes, Negotiations, Orders, Products, Partners, Chief of Staff. Mention ⌘K briefly (do not deep-dive yet).
 
 ---
 
@@ -28,7 +28,7 @@ Timing is approximate; pad with silence while uploads or Inngest steps finish.
 
 **Show**
 
-1. Quotations → drop the unseen file.
+1. Quotes → drop the unseen file.
 2. Open the new quotation. Walk **lines**, **tiers**, **payment / lead time** if present.
 3. Point at **issues** if any (swapped price/qty, odd totals). *If quotation_4-style swap*: "The Chinese headers had quantity in the price column — we flag that instead of trusting labels."
 4. **Ambiguous / unmatched**: resolve one SKU or exclude a line. *If the file is clean*, note that quotation_3 in the repo is the stress test for ambiguous `AP004-GLW-28`.

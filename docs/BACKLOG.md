@@ -155,3 +155,24 @@ Reviewers will test with a spreadsheet we have never seen.
 - README: what it is, how to run it (Postgres, Inngest, models), how to test with a new spreadsheet, and the architecture in one diagram.
 - `docs/DECISIONS.md` updated for every stage, including the migration story.
 - `docs/VIDEO.md`: a 10-minute walkthrough script (problem, demo with an unseen spreadsheet, curveball, PO, architecture, trade-offs, 30 seconds on how the factory built it).
+
+## Logs: browser activity in the same stream
+
+The Done card "Logs: structured observability for HTTP, workflows and model calls" covers the server: JSON on stdout, `x-request-id`, Inngest at the function boundary, model calls without the prompt (ADR-027). It does not cover the browser, so a click, a failed request or a page change is invisible unless someone opens devtools.
+
+**Acceptance criteria**
+- Page opens, writes (POST, PATCH, upload) and failed reads are events with `time`, `level`, `msg` and a few fields. Successful GETs, including polls, are `debug` and stay in the browser.
+- The browser does not keep its own logger. Every event, including polls, is posted to the API and written by `server/platform/log.ts` with `source: "web"`. `LOG_LEVEL` drops a debug line from stdout the same way it drops a server debug line. A field whose name looks like a prompt, a body, a file or a secret is dropped before the write.
+- The shell has an Activity panel that lists the recent browser events in time order. Polls are hidden until the panel asks for them. Opening a page, failing a request and closing the panel do not require the terminal.
+- No new Postgres table. `tests/log.test.ts` covers the server line for a browser event and the dropped field.
+
+## UI: Chief of Staff beside the page
+
+The Amber demo (17 Dec 2026, about 4:24) keeps the orders table on screen and docks the Chief of Staff on the right. The question is asked without leaving the page. This card is that chrome, on the pages this build already runs. It does not add Inbox behavior, a forecast, materials, freight, inventory, payments, settings data, UPC, HTS, skills, or an external API. Those stay described in [AMBER-PARITY.md](./AMBER-PARITY.md) and are not built.
+
+**Acceptance criteria**
+- On Quotes, a quotation, Negotiations, a negotiation, Orders, an order, Products and Partners, a control opens a right-hand dock. The route does not change. The page remains visible and usable beside it. Closing the dock returns the page to full width. The choice is remembered in the browser.
+- The dock is the existing Chief of Staff: same threads, same read-only tools, same guard. A message sent from the dock shows up in `/ask`, and a message sent in `/ask` shows up in the dock.
+- The composer is pinned to the bottom of the dock. One line above it names the page the user is on (Quotes, the open file, Negotiations, Orders, Products or Partners). That line is visible. It is not a hidden instruction, and it does not add a tool.
+- `/ask` still works as its own page.
+- No new Postgres table and no migration. Smoke test: on Orders, open the dock, the Orders heading stays, the composer is visible, and closing the dock leaves the URL on `/purchase-orders`.

@@ -35,17 +35,17 @@ export function PurchaseOrderPage() {
 
   if (isLoading && !data) {
     return (
-      <Page title="Purchase order">
+      <Page title="Order">
         <p className="text-[13px] text-muted">Loading…</p>
       </Page>
     );
   }
   if (isError || !data) {
     return (
-      <Page title="Purchase order">
-        <p className="text-[13px] text-muted">Purchase order not found.</p>
+      <Page title="Order">
+        <p className="text-[13px] text-muted">Order not found.</p>
         <Link to="/purchase-orders" className="mt-3 inline-block text-[13px] text-brand hover:underline">
-          Back to purchase orders
+          Back to orders
         </Link>
       </Page>
     );
@@ -57,19 +57,19 @@ export function PurchaseOrderPage() {
     <Page
       title={
         <span className="flex items-center gap-2">
-          Purchase order
+          Order
           <Badge tone={STATUS_TONE[data.status]}>{data.status}</Badge>
         </span>
       }
       kicker={data.id}
       actions={
         <Link to="/purchase-orders" className="text-[13px] text-muted hover:text-ink">
-          All purchase orders
+          All orders
         </Link>
       }
     >
       <div className="mb-6 grid gap-3 sm:grid-cols-4">
-        <Stat label="Supplier" value={supplier} sub={data.sharePct < 100 ? `${data.sharePct}% of award` : undefined} />
+        <Stat label="Partner" value={supplier} sub={data.sharePct < 100 ? `${data.sharePct}% of award` : undefined} />
         <Stat label="Total" value={usd(data.total, 2)} tone="green" />
         <Stat label="Lead time" value={`${data.leadTimeDays} days`} sub={data.paymentTerms} />
         <Stat

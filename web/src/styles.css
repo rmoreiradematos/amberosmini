@@ -46,7 +46,7 @@
 }
 
 html, body, #root { height: 100%; }
-body { @apply bg-frame text-ink antialiased; font-feature-settings: "cv11", "ss01"; }
+body { @apply bg-white text-ink antialiased; font-feature-settings: "cv11", "ss01"; }
 h1, h2, h3, .font-display { font-family: var(--font-display); letter-spacing: -0.011em; }
 .num { font-variant-numeric: tabular-nums; }
 .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }

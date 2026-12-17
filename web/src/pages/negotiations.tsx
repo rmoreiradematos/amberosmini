@@ -26,7 +26,7 @@ export function NegotiationsPage() {
   return (
     <Page title="Negotiations">
       <p className="mb-4 max-w-[720px] text-[13px] text-muted">
-        Each run negotiates with all three suppliers. Open a negotiation to watch the live transcript and the current best offer.
+        Amber has no Negotiations item — agent work lives under Agents and Inbox. This build keeps the loop here, between Quotes and Orders: each run negotiates with all three partners. Open one to watch the live transcript and the current best offer.
       </p>
       {isLoading && data.length === 0 ? (
         <p className="text-[13px] text-muted">Loading…</p>
