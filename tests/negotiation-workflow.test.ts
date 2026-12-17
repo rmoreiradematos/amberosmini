@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { setFakeResponder, type FakeCall } from "../server/ai/fake-model";
 import { createApp } from "../server/app";
 import { db } from "../server/db/client";
+import { setSendEvent } from "../server/inngest/client";
 import { runNegotiation } from "../server/inngest/negotiation";
 import { PERSONAS, create, get, type BaselineLine, type Offer } from "../server/modules/negotiation";
 import { freshDb } from "./helpers";
@@ -19,7 +20,10 @@ const baseline: BaselineLine[] = [
 ];
 
 beforeAll(freshDb);
-afterEach(() => setFakeResponder(null));
+afterEach(() => {
+  setFakeResponder(null);
+  setSendEvent(async () => ({ ids: ["test-event-id"] }));
+});
 
 function scriptToolTurns(replies: Array<{ toolName: string; args: unknown } | string>) {
   const calls: FakeCall[] = [];
@@ -97,6 +101,18 @@ describe("negotiation schema", () => {
   test("the negotiation Postgres schema exists", async () => {
     const r = await db().execute(sql`select schema_name from information_schema.schemata where schema_name = 'negotiation'`);
     expect((r as unknown as { rows: { schema_name: string }[] }).rows).toEqual([{ schema_name: "negotiation" }]);
+  });
+});
+
+describe("negotiation create emit", () => {
+  test("a failed workflow emit marks the negotiation failed instead of leaving it pending", async () => {
+    setSendEvent(async () => {
+      throw new Error("inngest unreachable");
+    });
+    await expect(create({ baseline, guidanceNote: "speed matters", emit: true })).rejects.toThrow(/inngest unreachable/);
+    const rows = await db().execute(sql`select status from negotiation.negotiations order by created_at desc limit 1`);
+    const status = (rows as unknown as { rows: { status: string }[] }).rows[0]?.status;
+    expect(status).toBe("failed");
   });
 });
 

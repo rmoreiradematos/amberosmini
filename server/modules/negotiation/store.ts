@@ -1,6 +1,6 @@
 import { asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { inngest } from "../../inngest/client";
+import { sendEvent } from "../../inngest/client";
 import type { BaselineLine, Offer } from "./offer";
 import { negotiationMessages, negotiationOffers, negotiations, type NegotiationStatus, type Speaker } from "./schema";
 
@@ -109,7 +109,7 @@ export async function create(opts: {
     // `pending` with no workflow. Tests pass `emit: false` and drive Inngest
     // themselves via @inngest/test.
     try {
-      await inngest.send({ name: "negotiation/started", data: { negotiationId } });
+      await sendEvent({ name: "negotiation/started", data: { negotiationId } });
     } catch (e) {
       await setStatus(negotiationId, "failed");
       await appendMessage({
