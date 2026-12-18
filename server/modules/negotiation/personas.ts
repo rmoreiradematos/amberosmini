@@ -93,16 +93,28 @@ export function floorUnitPrice(persona: Persona, baselineUnitPrice: number): num
   return Number((baselineUnitPrice * persona.floorPriceMultiplier).toFixed(4));
 }
 
-/** Reject in code when any line undercuts the persona floor for its baseline SKU. */
-export function assertAboveFloor(offer: Offer, persona: Persona, baseline: BaselineLine[]): void {
+/** Collect every line that undercuts the persona floor so an agent can fix all SKUs in one retry. */
+export function collectFloorViolations(offer: Offer, persona: Persona, baseline: BaselineLine[]): string[] {
+  const violations: string[] = [];
   for (const line of offer.lines) {
     const base = baseline.find((b) => b.sku === line.sku);
-    if (!base) throw new Error(`Offer line ${line.sku} is not in the baseline`);
+    if (!base) {
+      violations.push(`Offer line ${line.sku} is not in the baseline`);
+      continue;
+    }
     const floor = floorUnitPrice(persona, base.unitPrice);
     if (line.unitPrice < floor) {
-      throw new Error(`Offer for ${line.sku} at ${line.unitPrice} is below floor ${floor}`);
+      const safeTwoDp = (Math.ceil(floor * 100 - 1e-9) / 100).toFixed(2);
+      violations.push(`Offer for ${line.sku} at ${line.unitPrice} is below floor ${floor} (must be >= ${safeTwoDp})`);
     }
   }
+  return violations;
+}
+
+/** Reject in code when any line undercuts the persona floor for its baseline SKU. */
+export function assertAboveFloor(offer: Offer, persona: Persona, baseline: BaselineLine[]): void {
+  const [first] = collectFloorViolations(offer, persona, baseline);
+  if (first) throw new Error(first);
 }
 
 /**

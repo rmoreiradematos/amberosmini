@@ -1,8 +1,8 @@
 /**
  * Negotiation module (stage 4–5).
- * Agents propose structured offers; floor and concessions are enforced in code.
- * Scoring and the recommendation explanation are deterministic + brand prose
- * (ADR-005). Persistence and the Inngest workflow power the live transcript UI.
+ * Agents propose structured offers; floor, business invariants and concessions
+ * are enforced in code. Scoring and the persisted FinalRecommendation are
+ * deterministic + brand prose (ADR-005).
  */
 export {
   OfferSchema,
@@ -15,10 +15,16 @@ export {
   BASELINE_SKU_MAX_LEN,
   BASELINE_QTY_MAX,
   BASELINE_UNIT_PRICE_MAX,
+  INSTALMENT_SUM_TOLERANCE,
   parseOffer,
+  offerTotalCents,
+  offerTotalMoney,
+  validateOfferBusinessRules,
   type Offer,
   type OfferLine,
   type BaselineLine,
+  type OfferValidationOptions,
+  type OfferValidationResult,
 } from "./offer";
 export {
   PERSONAS,
@@ -47,9 +53,12 @@ export {
   type NegotiateResult,
   type OfferToolResult,
   type AgentTurnMeta,
+  type SupplierTurnOptions,
+  type BrandTurnOptions,
 } from "./agents";
 export {
   parseGuidance,
+  interpretGuidance,
   DEFAULT_WEIGHTS,
   type ScoreCriterion,
   type ScoreWeights,
@@ -60,22 +69,38 @@ export {
   recommend,
   landedCostPerUnit,
   paymentCashImpact,
+  upfrontPaymentPct,
   type ScoreCandidate,
   type OfferMetrics,
   type OfferScore,
   type AwardShare,
+  type PackageOption,
   type Recommendation,
+  type RecommendationStatus,
   type NormalizedScores,
 } from "./score";
+export {
+  allocateAwardLines,
+  buildFinalRecommendation,
+  buildDeterministicExplanation,
+  validateFinalRecommendationForCommit,
+  formatMoney,
+  type AllocatedAwardLine,
+  type RecommendedAward,
+  type FinalRecommendation,
+} from "./recommendation";
 export {
   create,
   get,
   list,
   load,
   setStatus,
+  updateSupplierCapacity,
+  saveFinalRecommendation,
   appendMessage,
   appendOffer,
   reportCapacityChange,
+  continueWithoutCapacityChange,
   computeBestOffer,
   computeAwaitingCapacityChange,
   offerTotal,
@@ -85,10 +110,10 @@ export {
   listOfferRows,
   type NegotiationSummary,
   type NegotiationDetail,
+  type LockedNegotiation,
   type BestOffer,
   type TranscriptEntry,
 } from "./store";
-export { explainWinner, listOpen, type WinnerExplanation } from "./winner";
 export {
   negotiations,
   negotiationMessages,

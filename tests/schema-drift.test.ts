@@ -73,7 +73,10 @@ describe("schema drift", () => {
     const files = schemaFiles(root);
     expect(files.get("catalog")).toBe("server/modules/catalog/schema.ts");
     expect(files.get("suppliers")).toBe("server/modules/suppliers/schema.ts");
-    expect(files.get("assistant")).toBe("server/modules/assistant/schema.ts");
+    expect(files.get("quotes")).toBe("server/modules/quotes/schema.ts");
+    expect(files.get("negotiation")).toBe("server/modules/negotiation/schema.ts");
+    expect(files.get("purchasing")).toBe("server/modules/purchasing/schema.ts");
+    expect(files.has("assistant")).toBe(false);
   });
 
   test("statements are attributed to the schema they act on, not the ones they reference", () => {

@@ -257,9 +257,9 @@ describe("tiers, discounts and issues", () => {
     expect(q.issues).toEqual([]);
   });
 
-  test("no quantity column: the tier starts at 1 and the user is told", async () => {
+  test("no quantity column: the tier is marked missingQty and blocks until confirmed", async () => {
     const q = await parseQuotation([sheet("S", [["SKU", "Price"], ["AB001-RED-M", 10]])], FAKE);
-    expect(q.lines[0]!.tiers).toEqual([{ minQty: 1, unitPrice: 10 }]);
+    expect(q.lines[0]!.tiers).toEqual([{ minQty: 1, unitPrice: 10, missingQty: true }]);
     expect(q.issues.map((i) => i.kind)).toContain("missing-quantity");
   });
 
@@ -332,5 +332,117 @@ describe("model fallback for columns the rules can't place", () => {
     const calls = scriptModel();
     await parseQuotation([sheet("S", [["SKU", null, "Qty", "Price", null], ["AB001-RED-M", null, 10, 1, null]])], FAKE);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("unknown spreadsheets, international numbers, multi-table sheets, formulas and discounts", () => {
+  test("all-unknown headers still reach the AI fallback instead of silently dropping the table", async () => {
+    const calls = scriptModel({
+      columns: [
+        { column: "A", field: "sku" },
+        { column: "B", field: "quantity" },
+        { column: "C", field: "unitPrice" },
+      ],
+    });
+    const q = await parseQuotation(
+      [
+        sheet("Blatt", [
+          ["Artikelnummer", "Menge", "Stückpreis"],
+          ["AB001-RED-M", 1000, 12.5],
+          ["AB002-RED-M", 2500, 9.25],
+        ]),
+      ],
+      FAKE,
+    );
+    expect(calls).toHaveLength(1);
+    expect(q.lines).toEqual([
+      { rawSku: "AB001-RED-M", tiers: [{ minQty: 1000, unitPrice: 12.5 }] },
+      { rawSku: "AB002-RED-M", tiers: [{ minQty: 2500, unitPrice: 9.25 }] },
+    ]);
+  });
+
+  test("parses international European number formatting (1.234,56 and € 42,75)", async () => {
+    const q = await parseQuotation(
+      [
+        sheet("EU", [
+          ["SKU", "Qty", "Unit Price", "Total"],
+          ["AB001-RED-M", "1.000", "€ 42,75", "€ 42.750,00"],
+          ["AB002-RED-M", "1.500", "€ 1.234,56", "€ 1.851.840,00"],
+        ]),
+      ],
+      FAKE,
+    );
+    expect(q.currency).toBe("EUR");
+    expect(q.lines[0]!.tiers[0]).toMatchObject({ minQty: 1000, unitPrice: 42.75 });
+    expect(q.lines[1]!.tiers[0]).toMatchObject({ minQty: 1500, unitPrice: 1234.56 });
+    expect(q.issues.filter((i) => i.kind === "total-mismatch")).toEqual([]);
+  });
+
+  test("handles two-row stacked headers", async () => {
+    const q = await parseQuotation(
+      [
+        sheet("TwoRow", [
+          ["Product", "Order", "FOB"],
+          ["SKU", "Qty", "Unit Price"],
+          ["AB001-RED-M", 500, 18.5],
+        ]),
+      ],
+      FAKE,
+    );
+    expect(q.lines).toEqual([{ rawSku: "AB001-RED-M", tiers: [{ minQty: 500, unitPrice: 18.5 }] }]);
+  });
+
+  test("extracts multiple tables stacked on the same worksheet", async () => {
+    const q = await parseQuotation(
+      [
+        sheet("Combined", [
+          ["SKU", "Qty", "Unit Price"],
+          ["AB001-RED-M", 500, 10],
+          [null, null, null],
+          ["SKU", "Qty", "Unit Price"],
+          ["AB002-RED-M", 1000, 22],
+        ]),
+      ],
+      FAKE,
+    );
+    expect(q.lines.map((l) => l.rawSku)).toEqual(["AB001-RED-M", "AB002-RED-M"]);
+    expect(q.issues.some((i) => i.kind === "multi-table-sheet")).toBe(true);
+  });
+
+  test("validates discount vs spreadsheet total to avoid double-discounting and flags total mismatches", async () => {
+    const q = await parseQuotation(
+      [
+        sheet("Discounts", [
+          ["SKU", "Qty", "FOB Price", "Discount", "Total"],
+          // Gross 45, 5% discount, Total = 42,750 -> discount NOT yet included in FOB Price
+          ["OPP017-LGR-28-28", 1000, 45, "5%", 42750],
+          // Price already net (42.75) and Total = 42,750 -> discountAlreadyIncluded
+          ["PHS001-OBS-XL", 1000, 42.75, "5%", 42750],
+          // Bad total -> flagged as total-mismatch
+          ["BAD001-BLK-M", 1000, 45, "5%", 30000],
+        ]),
+      ],
+      FAKE,
+    );
+    const l1 = q.lines.find((l) => l.rawSku === "OPP017-LGR-28-28")!;
+    expect(l1.tiers[0]!.discountPct).toBe(5);
+    expect(l1.tiers[0]!.discountIncluded).toBeFalsy();
+
+    const l2 = q.lines.find((l) => l.rawSku === "PHS001-OBS-XL")!;
+    expect(l2.tiers[0]!.discountIncluded).toBe(true);
+
+    expect(q.issues.some((i) => i.kind === "total-mismatch")).toBe(true);
+  });
+
+  test("flags formulas with missing cached results instead of silently dropping prices", async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Formulas");
+    ws.addRow(["SKU", "Qty", "Unit Price"]);
+    ws.addRow(["AB001-RED-M", 100, { formula: "B2*10" }]);
+    const buf = new Uint8Array(await wb.xlsx.writeBuffer());
+    const sheets = await (await import("../server/modules/quotes/workbook")).readWorkbook(buf);
+    const q = await parseQuotation(sheets, FAKE);
+    expect(q.issues.some((i) => i.kind === "formula-no-cached-result")).toBe(true);
   });
 });

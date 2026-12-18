@@ -9,15 +9,25 @@ import { freshDb } from "./helpers";
 beforeAll(freshDb);
 
 describe("setup", () => {
-  test("API answers health with the database reachable", async () => {
+  test("API answers health with the database reachable and active model mode", async () => {
     const res = await createApp().request("/api/health");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
+    const body = (await res.json()) as { ok: boolean; modelMode: string };
+    expect(body.ok).toBe(true);
+    expect(["fake", "live", "mixed"]).toContain(body.modelMode);
   });
 
-  test("each module owns its Postgres schema", async () => {
-    const r = await db().execute(sql`select schema_name from information_schema.schemata where schema_name in ('catalog','suppliers','assistant') order by 1`);
-    expect((r as unknown as { rows: { schema_name: string }[] }).rows.map((x) => x.schema_name)).toEqual(["assistant", "catalog", "suppliers"]);
+  test("each core module owns its Postgres schema", async () => {
+    const r = await db().execute(
+      sql`select schema_name from information_schema.schemata where schema_name in ('catalog','suppliers','quotes','negotiation','purchasing') order by 1`,
+    );
+    expect((r as unknown as { rows: { schema_name: string }[] }).rows.map((x) => x.schema_name)).toEqual([
+      "catalog",
+      "negotiation",
+      "purchasing",
+      "quotes",
+      "suppliers",
+    ]);
   });
 
   test("catalog and suppliers are loaded", async () => {

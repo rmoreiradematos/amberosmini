@@ -2,6 +2,8 @@
 
 Inventory of every model prompt in the app. **Change a prompt or a model → run `bun run eval` and paste the table in the PR.**
 
+Model resolution and `fake` seam: [STACK.md](./STACK.md) (AI SDK / Mastra). Roles are env-driven (`MODEL_BRAND`, `MODEL_SUPPLIER`, `MODEL_PARSER`, `MODEL_ASSISTANT`) per ADR-007.
+
 `bun run eval` is not part of `bun run check`: it needs an API key and network. Point every role at one model with `EVAL_MODEL=<provider>/<id>` (for example `EVAL_MODEL=google/gemini-3-flash`). Results land in `eval-results/` (gitignored) and are printed as a table of pass rate, latency and token cost per prompt and model.
 
 Graders are deterministic TypeScript. No case in the golden set uses an LLM-as-judge; if one is added later, the report row must set `llmJudge: true` and say so in the failure reason.

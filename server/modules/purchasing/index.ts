@@ -5,22 +5,22 @@
  */
 export {
   convert,
+  flushOutbox,
+  recordPoEventProcessed,
   list,
   get,
   listForNegotiation,
-  listIssuedSince,
-  createIssued,
-  startOfUtcWeek,
   totalFromLines,
   type PurchaseOrder,
+  type ConvertOptions,
   type ConvertResult,
-  type CreateIssuedInput,
 } from "./store";
 export {
   purchasingSchema,
   purchaseOrders,
   convertIdempotencyKeys,
   poOutbox,
+  poProcessedEvents,
   type PurchaseOrderStatus,
   type PurchaseOrderLine,
   type SnapshottedInstalment,

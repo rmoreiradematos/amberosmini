@@ -6,7 +6,7 @@ import { Page, Table, Td } from "../ui";
 
 type Product = { id: string; sku: string; name: string | null; color: string };
 
-/** The catalog. The search lives in the URL (?q=), so ⌘K and the Chief of Staff can link straight to a SKU. */
+/** The catalog. Search lives in the URL (?q=) for bookmarkable SKU filtering. */
 export function ProductsPage() {
   const { q = "" } = useSearch({ from: "/products" });
   const nav = useNavigate({ from: "/products" });

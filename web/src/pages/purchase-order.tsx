@@ -1,5 +1,5 @@
 import { Link, useParams } from "@tanstack/react-router";
-import { ago, num, usd, useApi } from "../lib";
+import { ago, money, num, useApi } from "../lib";
 import { Badge, Page, Stat, Table, Td } from "../ui";
 
 type PurchaseOrder = {
@@ -14,6 +14,8 @@ type PurchaseOrder = {
   lines: { sku: string; quantity: number; unitPrice: number }[];
   total: number;
   sharePct: number;
+  currency: string;
+  recommendationId: string | null;
   createdAt: string;
 };
 
@@ -28,7 +30,7 @@ const SUPPLIER_LABEL: Record<string, string> = {
   sup_3: "Supplier 3",
 };
 
-/** Detail for one purchase order: lines, totals, terms and status. */
+/** Detail for one purchase order: lines, totals, terms, currency, recommendation provenance and link back to negotiation. */
 export function PurchaseOrderPage() {
   const { id } = useParams({ from: "/purchase-orders/$id" });
   const { data, isLoading, isError } = useApi<PurchaseOrder>(id ? `/purchase-orders/${id}` : null);
@@ -52,45 +54,61 @@ export function PurchaseOrderPage() {
   }
 
   const supplier = data.supplierName ?? SUPPLIER_LABEL[data.supplierId] ?? data.supplierId;
+  const currency = data.currency ?? "USD";
+  const totalUnits = data.lines.reduce((s, l) => s + l.quantity, 0);
 
   return (
     <Page
       title={
         <span className="flex items-center gap-2">
-          Order
+          Purchase Order
           <Badge tone={STATUS_TONE[data.status]}>{data.status}</Badge>
+          {data.sharePct < 100 ? <Badge tone="amber">{data.sharePct}% split award</Badge> : null}
         </span>
       }
       kicker={data.id}
       actions={
-        <Link to="/purchase-orders" className="text-[13px] text-muted hover:text-ink">
-          All orders
-        </Link>
+        <div className="flex items-center gap-3">
+          <Link
+            to="/negotiations/$id"
+            params={{ id: data.negotiationId }}
+            className="text-[13px] font-medium text-brand hover:underline"
+          >
+            Back to source negotiation
+          </Link>
+          <Link to="/purchase-orders" className="text-[13px] text-muted hover:text-ink">
+            All orders
+          </Link>
+        </div>
       }
     >
       <div className="mb-6 grid gap-3 sm:grid-cols-4">
-        <Stat label="Partner" value={supplier} sub={data.sharePct < 100 ? `${data.sharePct}% of award` : undefined} />
-        <Stat label="Total" value={usd(data.total, 2)} tone="green" />
+        <Stat
+          label="Partner"
+          value={supplier}
+          sub={data.sharePct < 100 ? `${data.sharePct}% of award · ${num(totalUnits)} units` : `${num(totalUnits)} units`}
+        />
+        <Stat label={`Total (${currency})`} value={money(data.total, currency, 2)} tone="green" />
         <Stat label="Lead time" value={`${data.leadTimeDays} days`} sub={data.paymentTerms} />
         <Stat
-          label="Negotiation"
+          label="Source negotiation"
           value={data.negotiationId.slice(0, 8) + "…"}
           sub={
             <Link to="/negotiations/$id" params={{ id: data.negotiationId }} className="text-brand hover:underline">
-              Open
+              Open source negotiation →
             </Link>
           }
         />
       </div>
 
       <div className="mb-2 text-[13px] font-medium">Lines</div>
-      <Table head={["SKU", "Qty", "Unit price", "Line total"]}>
+      <Table head={["SKU", "Qty", `Unit price (${currency})`, `Line total (${currency})`]}>
         {data.lines.map((l) => (
           <tr key={l.sku}>
-            <Td className="font-medium">{l.sku}</Td>
+            <Td className="font-mono text-[12.5px] font-medium">{l.sku}</Td>
             <Td className="num">{num(l.quantity)}</Td>
-            <Td className="num">{usd(l.unitPrice, 2)}</Td>
-            <Td className="num">{usd(l.quantity * l.unitPrice, 2)}</Td>
+            <Td className="num">{money(l.unitPrice, currency, 2)}</Td>
+            <Td className="num">{money(l.quantity * l.unitPrice, currency, 2)}</Td>
           </tr>
         ))}
       </Table>
@@ -105,7 +123,10 @@ export function PurchaseOrderPage() {
         ))}
       </Table>
 
-      <p className="mt-4 text-[12px] text-muted">Created {ago(data.createdAt)}</p>
+      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted">
+        <span>Created {ago(data.createdAt)}</span>
+        {data.recommendationId ? <span>· Approved recommendation {data.recommendationId.slice(0, 8)}…</span> : null}
+      </div>
     </Page>
   );
 }

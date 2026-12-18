@@ -36,7 +36,7 @@ export function QuotationsPage() {
   );
 
   return (
-    <Page title="Quotes">
+    <Page title="Quotations">
       <p className="mb-4 max-w-[720px] text-[13px] text-muted">Amber calls this Quotes. Drop a supplier spreadsheet, review the lines, then start a negotiation.</p>
       <button
         type="button"

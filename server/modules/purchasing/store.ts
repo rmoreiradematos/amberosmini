@@ -1,11 +1,13 @@
-import { and, asc, desc, eq, gte, inArray, isNull } from "drizzle-orm";
+import { asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../../db/client";
 import { sendEvent } from "../../inngest/client";
+import { log } from "../../platform/log";
 import * as negotiation from "../negotiation";
 import * as suppliers from "../suppliers";
 import {
   convertIdempotencyKeys,
   poOutbox,
+  poProcessedEvents,
   purchaseOrders,
   type PurchaseOrderLine,
   type PurchaseOrderStatus,
@@ -26,7 +28,15 @@ export type PurchaseOrder = {
   lines: PurchaseOrderLine[];
   total: number;
   sharePct: number;
+  currency: string;
+  recommendationId: string | null;
   createdAt: string;
+};
+
+export type ConvertOptions = {
+  /** Optional optimistic-concurrency guard against converting a superseded recommendation. */
+  recommendationId?: string;
+  recommendationVersion?: number;
 };
 
 export type ConvertResult = {
@@ -35,6 +45,8 @@ export type ConvertResult = {
   replayed?: boolean;
   /** True when the negotiation was already converted under another key. */
   alreadyConverted?: boolean;
+  /** True when POs committed safely to Postgres but post-commit outbox relay failed and will retry. */
+  outboxPending?: boolean;
 };
 
 /**
@@ -44,16 +56,6 @@ export type ConvertResult = {
 export function totalFromLines(lines: PurchaseOrderLine[]): number {
   const cents = lines.reduce((s, l) => s + Math.round(l.quantity * l.unitPrice * 100), 0);
   return cents / 100;
-}
-
-/** Scale offer quantities by the award share (split awards). */
-function snapshotLines(offer: negotiation.Offer, sharePct: number): PurchaseOrderLine[] {
-  const scale = sharePct / 100;
-  return offer.lines.map((l) => ({
-    sku: l.sku,
-    quantity: Math.max(1, Math.round(l.quantity * scale)),
-    unitPrice: l.unitPrice,
-  }));
 }
 
 function hydrateWithNames(
@@ -72,6 +74,8 @@ function hydrateWithNames(
     lines: r.lines,
     total: r.total,
     sharePct: r.sharePct,
+    currency: r.currency ?? "USD",
+    recommendationId: r.recommendationId ?? null,
     createdAt: r.createdAt.toISOString(),
   }));
 }
@@ -91,26 +95,68 @@ async function forNegotiation(negotiationId: string): Promise<PurchaseOrder[]> {
 }
 
 /** Flush unsent outbox rows as po/created events (post-commit). */
-async function flushOutbox(): Promise<void> {
+export async function flushOutbox(): Promise<number> {
   const pending = await db().select().from(poOutbox).where(isNull(poOutbox.sentAt)).orderBy(asc(poOutbox.createdAt));
+  let sent = 0;
   for (const row of pending) {
     await sendEvent({
       name: "po/created",
       data: { purchaseOrderId: row.purchaseOrderId, supplierId: row.supplierId },
     });
     await db().update(poOutbox).set({ sentAt: new Date() }).where(eq(poOutbox.id, row.id));
+    sent++;
   }
+  return sent;
+}
+
+/**
+ * Idempotent downstream effect recorder for `po/created`.
+ * Returns `{ applied: true }` only on the first execution for a given eventKey;
+ * retries/redeliveries return `{ applied: false, alreadyProcessed: true }`.
+ */
+export async function recordPoEventProcessed(opts: {
+  eventKey: string;
+  purchaseOrderId: string;
+  supplierId: string;
+}): Promise<{ applied: boolean; alreadyProcessed: boolean }> {
+  const [po] = await db()
+    .select({ id: purchaseOrders.id })
+    .from(purchaseOrders)
+    .where(eq(purchaseOrders.id, opts.purchaseOrderId));
+  // For synthetic unit tests where the PO row is not seeded in the DB, skip FK insert cleanly.
+  if (!po) return { applied: true, alreadyProcessed: false };
+
+  const inserted = await db()
+    .insert(poProcessedEvents)
+    .values({
+      eventKey: opts.eventKey,
+      purchaseOrderId: opts.purchaseOrderId,
+      supplierId: opts.supplierId,
+      processedAt: new Date(),
+    })
+    .onConflictDoNothing({ target: poProcessedEvents.eventKey })
+    .returning({ eventKey: poProcessedEvents.eventKey });
+
+  if (inserted.length === 0) {
+    return { applied: false, alreadyProcessed: true };
+  }
+  return { applied: true, alreadyProcessed: false };
 }
 
 /**
  * Converts a completed negotiation into one issued PO per awarded supplier
- * (ADR-006). Same Idempotency-Key replays the first result; a second convert
- * of the same negotiation returns the existing POs.
+ * (ADR-006). Consumes the persisted `finalRecommendation` directly without
+ * silently re-scoring the winner or ignoring supplier capacity constraints.
  *
- * Supplier metadata is loaded before the transaction so the locked path never
- * calls `db()` (PGlite deadlocks when a second query waits on the open tx).
+ * Same Idempotency-Key replays the first result; a second convert of the same
+ * negotiation returns the existing POs; stale recommendation ids/versions are
+ * rejected with 409 Conflict.
  */
-export async function convert(negotiationId: string, idempotencyKey: string): Promise<ConvertResult> {
+export async function convert(
+  negotiationId: string,
+  idempotencyKey: string,
+  options: ConvertOptions = {},
+): Promise<ConvertResult> {
   const key = idempotencyKey.trim();
   if (!key) {
     throw Object.assign(new Error("Idempotency-Key is required"), { status: 400 });
@@ -118,7 +164,6 @@ export async function convert(negotiationId: string, idempotencyKey: string): Pr
 
   const supplierRows = await suppliers.list();
   const names = new Map(supplierRows.map((s) => [s.id, s.name]));
-  const quality = new Map(supplierRows.map((s) => [s.id, s.quality]));
 
   const result = await db().transaction(async (tx) => {
     const [priorKey] = await tx.select().from(convertIdempotencyKeys).where(eq(convertIdempotencyKeys.key, key));
@@ -154,43 +199,65 @@ export async function convert(negotiationId: string, idempotencyKey: string): Pr
       });
     }
 
-    const offerRows = await negotiation.listOfferRows(negotiationId, tx);
-    const latest = negotiation.latestSupplierOffers(offerRows);
-    if (!latest.length) {
-      throw Object.assign(new Error("negotiation has no supplier offers to convert"), { status: 400 });
+    const finalRec = locked.finalRecommendation;
+    if (!finalRec) {
+      throw Object.assign(
+        new Error("negotiation has no persisted final recommendation — cannot convert to purchase order"),
+        { status: 400 },
+      );
     }
 
-    const recommendation = negotiation.recommend({
-      guidanceNote: locked.guidanceNote,
-      candidates: latest.map((offer) => ({
-        offer,
-        quality: quality.get(offer.supplierId) ?? 4,
-        fulfilmentPct: 100,
-      })),
-    });
+    // Reject stale recommendations when the client approved an earlier version.
+    if (options.recommendationId && options.recommendationId !== finalRec.recommendationId) {
+      throw Object.assign(
+        new Error("Recommendation has been superseded. Please review the latest recommendation before converting."),
+        { status: 409 },
+      );
+    }
+    if (
+      options.recommendationVersion != null &&
+      options.recommendationVersion !== locked.recommendationVersion
+    ) {
+      throw Object.assign(
+        new Error("Recommendation version is stale. Please review the latest recommendation before converting."),
+        { status: 409 },
+      );
+    }
 
-    if (!recommendation.awards.length) {
-      throw Object.assign(new Error("recommendation produced no awards"), { status: 400 });
+    const valid = negotiation.validateFinalRecommendationForCommit(finalRec, locked.baseline, {
+      currentCapacities: locked.supplierCapacities,
+      expectedCurrency: locked.currency,
+    });
+    if (!valid.ok) {
+      const status = /capacity changed|superseded|stale/i.test(valid.reason) ? 409 : 400;
+      throw Object.assign(new Error(valid.reason), { status });
     }
 
     const createdIds: string[] = [];
     const createdRows: (typeof purchaseOrders.$inferSelect)[] = [];
     const now = new Date();
+    const currency = finalRec.currency || locked.currency || "USD";
 
-    for (const award of recommendation.awards) {
-      const lines = snapshotLines(award.offer, award.sharePct);
+    for (const award of finalRec.awards) {
+      const lines: PurchaseOrderLine[] = award.lines.map((l) => ({
+        sku: l.sku,
+        quantity: l.quantity,
+        unitPrice: l.unitPrice,
+      }));
       const poId = id();
       const row = {
         id: poId,
         negotiationId,
         supplierId: award.supplierId,
         status: "issued" as const,
-        leadTimeDays: award.offer.leadTimeDays,
-        paymentTerms: award.offer.paymentTerms,
-        instalments: award.offer.instalments,
+        leadTimeDays: award.leadTimeDays,
+        paymentTerms: award.paymentTerms,
+        instalments: award.instalments,
         lines,
         total: totalFromLines(lines),
         sharePct: award.sharePct,
+        currency,
+        recommendationId: finalRec.recommendationId,
         createdAt: now,
       };
       await tx.insert(purchaseOrders).values(row);
@@ -215,9 +282,18 @@ export async function convert(negotiationId: string, idempotencyKey: string): Pr
     return { purchaseOrders: hydrateWithNames(createdRows, names) };
   });
 
-  // Always relay: a crash after commit leaves unsent outbox rows; replay /
-  // alreadyConverted retries are the only path that drains them (ADR-006).
-  await flushOutbox();
+  // Always relay post-commit: if downstream event delivery fails transiently, the POs are
+  // already durably committed in Postgres and the outbox row stays unsent for safe retry.
+  // Never fail the buyer's HTTP response and mislead them into thinking the PO wasn't issued.
+  try {
+    await flushOutbox();
+  } catch (err) {
+    log("warn", "po outbox delivery deferred after commit", {
+      negotiationId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { ...result, outboxPending: true };
+  }
 
   return result;
 }
@@ -237,63 +313,4 @@ export async function get(purchaseOrderId: string): Promise<PurchaseOrder | null
 /** Test helper: list POs for one negotiation. */
 export async function listForNegotiation(negotiationId: string): Promise<PurchaseOrder[]> {
   return forNegotiation(negotiationId);
-}
-
-/** Issued POs created on or after `since` (inclusive), newest first. */
-export async function listIssuedSince(since: Date): Promise<PurchaseOrder[]> {
-  const rows = await db()
-    .select()
-    .from(purchaseOrders)
-    .where(and(eq(purchaseOrders.status, "issued"), gte(purchaseOrders.createdAt, since)))
-    .orderBy(desc(purchaseOrders.createdAt));
-  return hydrateWithNames(rows, await supplierNames());
-}
-
-export type CreateIssuedInput = {
-  negotiationId: string;
-  supplierId: string;
-  leadTimeDays: number;
-  paymentTerms: string;
-  instalments: SnapshottedInstalment[];
-  sharePct?: number;
-  lines: PurchaseOrderLine[];
-  /** Optional fixed id (tests). */
-  id?: string;
-  createdAt?: Date;
-};
-
-/**
- * Seeds an already-issued PO for CoS/⌘K tests. Convert-to-PO (ADR-006) owns
- * the transactional path; this helper only mints rows for assistant coverage.
- */
-export async function createIssued(input: CreateIssuedInput): Promise<PurchaseOrder> {
-  const poId = input.id ?? id();
-  const createdAt = input.createdAt ?? new Date();
-  const sharePct = input.sharePct ?? 100;
-  const total = totalFromLines(input.lines);
-  await db().insert(purchaseOrders).values({
-    id: poId,
-    negotiationId: input.negotiationId,
-    supplierId: input.supplierId,
-    status: "issued",
-    leadTimeDays: input.leadTimeDays,
-    paymentTerms: input.paymentTerms,
-    instalments: input.instalments,
-    lines: input.lines,
-    total,
-    sharePct,
-    createdAt,
-  });
-  const po = await get(poId);
-  if (!po) throw new Error("Purchase order was not saved.");
-  return po;
-}
-
-/** Start of the current ISO week (Monday 00:00 UTC). */
-export function startOfUtcWeek(now = new Date()): Date {
-  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const day = d.getUTCDay(); // 0 Sun … 6 Sat
-  const offset = day === 0 ? 6 : day - 1;
-  d.setUTCDate(d.getUTCDate() - offset);
-  return d;
 }

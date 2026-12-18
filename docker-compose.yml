@@ -13,8 +13,9 @@ services:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 2s
       retries: 20
-  # Logs UI. Bound to localhost; `ngrok http 5080` publishes it. Change the password before that.
+  # Optional local logs UI (not required to run the app). Start with: docker compose --profile observability up -d logs
   logs:
+    profiles: ["observability"]
     image: public.ecr.aws/zinclabs/openobserve:v0.15.0
     environment:
       ZO_ROOT_USER_EMAIL: ${ZO_ROOT_USER_EMAIL:-root@example.com}

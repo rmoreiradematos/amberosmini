@@ -55,14 +55,13 @@ export function subscribeLogs(fn: () => void) {
 
 /** Page label for the activity line. Detail routes stay distinct from their lists. */
 export function pageLabel(path: string): string {
-  if (path === "/") return "Quotes";
-  if (path.startsWith("/quotations/")) return "Quote";
+  if (path === "/") return "Quotations";
+  if (path.startsWith("/quotations/")) return "Quotation";
   if (path.startsWith("/negotiations/")) return "Negotiation";
   if (path.startsWith("/negotiations")) return "Negotiations";
-  if (path.startsWith("/purchase-orders/")) return "Order";
-  if (path.startsWith("/purchase-orders")) return "Orders";
+  if (path.startsWith("/purchase-orders/")) return "Purchase Order";
+  if (path.startsWith("/purchase-orders")) return "Purchase Orders";
   if (path.startsWith("/products")) return "Products";
-  if (path.startsWith("/suppliers")) return "Partners";
-  if (path.startsWith("/ask")) return "Chief of Staff";
+  if (path.startsWith("/suppliers")) return "Suppliers";
   return path;
 }

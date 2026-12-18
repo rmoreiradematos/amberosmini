@@ -1,8 +1,9 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { db } from "../server/db/client";
+import { purchaseOrders } from "../server/db/schema";
 import { create as createNegotiation } from "../server/modules/negotiation";
-import { createIssued, totalFromLines } from "../server/modules/purchasing";
+import { totalFromLines } from "../server/modules/purchasing";
 import { freshDb } from "./helpers";
 
 type Col = {
@@ -70,14 +71,22 @@ describe("money and percentages are numeric, not real", () => {
     ).toBe(0.3);
   });
 
-  test("createIssued stores that exact total", async () => {
+  test("purchase_orders.total stores exact cents from totalFromLines", async () => {
     const n = await createNegotiation({
       baseline: [{ sku: "PHS001-OBS-XL", quantity: 1, unitPrice: 0.1 }],
       emit: false,
     });
-    const po = await createIssued({
+    const lines = [
+      { sku: "PHS001-OBS-XL", quantity: 1, unitPrice: 0.1 },
+      { sku: "OPP017-LGR-28-28", quantity: 1, unitPrice: 0.2 },
+    ];
+    const poId = "po_cents_check";
+    const total = totalFromLines(lines);
+    await db().insert(purchaseOrders).values({
+      id: poId,
       negotiationId: n.id,
       supplierId: "sup_1",
+      status: "issued",
       leadTimeDays: 50,
       paymentTerms: "33/33/33",
       instalments: [
@@ -85,15 +94,14 @@ describe("money and percentages are numeric, not real", () => {
         { pct: 33.33, when: "production" },
         { pct: 33.33, when: "shipment" },
       ],
-      lines: [
-        { sku: "PHS001-OBS-XL", quantity: 1, unitPrice: 0.1 },
-        { sku: "OPP017-LGR-28-28", quantity: 1, unitPrice: 0.2 },
-      ],
+      lines,
+      total,
+      sharePct: 100,
     });
 
-    expect(po.total).toBe(0.3);
+    expect(total).toBe(0.3);
 
-    const r = await db().execute(sql`select total from purchasing.purchase_orders where id = ${po.id}`);
+    const r = await db().execute(sql`select total from purchasing.purchase_orders where id = ${poId}`);
     const [row] = (r as unknown as { rows: { total: string | number }[] }).rows;
     expect(Number(row!.total)).toBe(0.3);
   });

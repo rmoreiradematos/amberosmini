@@ -43,6 +43,27 @@
       "when": 1797548843663,
       "tag": "0005_quantity_decision",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797555262457,
+      "tag": "0006_challenge_compliance",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797558899712,
+      "tag": "0007_remove_assistant_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797559307045,
+      "tag": "0008_parser_hardening",
+      "breakpoints": true
     }
   ]
 }

@@ -1,13 +1,11 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Link, Outlet, RouterProvider, createRootRoute, createRoute, createRouter, useRouterState } from "@tanstack/react-router";
-import { Box, FileText, Handshake, Package, PanelLeftClose, PanelLeftOpen, Search, Sparkles, Users, type LucideIcon } from "lucide-react";
+import { Box, FileText, Handshake, Package, PanelLeftClose, PanelLeftOpen, Users, type LucideIcon } from "lucide-react";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Activity } from "./components/activity";
-import { CommandPalette } from "./components/command-palette";
 import { clientLog, pageLabel } from "./log";
 import { queryClient, useApi } from "./lib";
-import { AskPage } from "./pages/ask";
 import { NegotiationPage } from "./pages/negotiation";
 import { NegotiationsPage } from "./pages/negotiations";
 import { ProductsPage } from "./pages/products";
@@ -19,16 +17,15 @@ import { SuppliersPage } from "./pages/suppliers";
 import "./styles.css";
 import { ConfirmProvider, cx } from "./ui";
 
-/** Screens the challenge brief actually asks for, plus the catalog and the partners the agents negotiate with. */
+/** Primary product areas for the sourcing workflow. */
 type NavItem = { to: string; label: string; icon: LucideIcon };
 
 const NAV: NavItem[] = [
-  { to: "/", label: "Quotes", icon: FileText },
+  { to: "/", label: "Quotations", icon: FileText },
   { to: "/negotiations", label: "Negotiations", icon: Handshake },
-  { to: "/purchase-orders", label: "Orders", icon: Package },
+  { to: "/purchase-orders", label: "Purchase Orders", icon: Package },
   { to: "/products", label: "Products", icon: Box },
-  { to: "/suppliers", label: "Partners", icon: Users },
-  { to: "/ask", label: "Chief of Staff", icon: Sparkles },
+  { to: "/suppliers", label: "Suppliers", icon: Users },
 ];
 
 function navActive(path: string, to: string) {
@@ -38,7 +35,6 @@ function navActive(path: string, to: string) {
   return path === to || path.startsWith(`${to}/`);
 }
 
-/** Labeled sidebar by default, so the Amber module names are on screen. "[" toggles the rail. */
 function useSidebar() {
   const read = () => {
     try {
@@ -66,14 +62,39 @@ function useSidebar() {
 }
 
 function Health({ wide }: { wide: boolean }) {
-  const { data, isError } = useApi<{ ok: boolean }>("/health", { refetchInterval: 10_000 });
+  const { data, isError } = useApi<{ ok: boolean; modelMode?: "fake" | "live" | "mixed" }>("/health", { refetchInterval: 10_000 });
   const ok = data?.ok && !isError;
-  const label = ok ? "API and database up" : "API unreachable";
+  const mode = data?.modelMode;
+  const label = !ok
+    ? "API unreachable"
+    : mode === "fake"
+      ? "Simulated AI (offline)"
+      : mode === "live"
+        ? "Live AI enabled"
+        : mode === "mixed"
+          ? "Mixed AI mode"
+          : "API & DB up";
   return (
-    <span title={label} className={cx("flex items-center gap-2 text-[12px] text-muted", wide ? "px-2.5" : "justify-center")}>
-      <span className={cx("size-2 shrink-0 rounded-full", ok ? "bg-emerald-500" : "bg-rose-500")} />
-      {wide && label}
-    </span>
+    <div className={cx("flex flex-col gap-1", wide ? "px-2.5" : "items-center")}>
+      <span title={label} className={cx("flex items-center gap-2 text-[12px] text-muted", wide ? "" : "justify-center")}>
+        <span className={cx("size-2 shrink-0 rounded-full", ok ? "bg-emerald-500" : "bg-rose-500")} />
+        {wide && label}
+      </span>
+      {wide && ok && mode ? (
+        <span
+          className={cx(
+            "inline-flex w-fit items-center rounded px-1.5 py-0.5 text-[10.5px] font-medium",
+            mode === "fake"
+              ? "bg-amber-100 text-amber-900"
+              : mode === "live"
+                ? "bg-emerald-100 text-emerald-900"
+                : "bg-sky-100 text-sky-900",
+          )}
+        >
+          {mode === "fake" ? "Deterministic simulation (fake)" : mode === "live" ? "Live LLM mode" : "Mixed fake/live models"}
+        </span>
+      ) : null}
+    </div>
   );
 }
 
@@ -87,10 +108,10 @@ function Shell() {
   return (
     <div className="relative flex h-full bg-white">
       <aside className={cx("flex shrink-0 flex-col border-r border-edge bg-[#f6f6f7] pt-3 pb-3 transition-[width] duration-150", wide ? "w-[232px] px-2" : "w-[56px] items-center px-1.5")}>
-        <div className={cx("mb-2 flex items-center", wide ? "gap-2 px-1.5" : "flex-col gap-2")}>
+        <div className={cx("mb-3 flex items-center", wide ? "gap-2 px-1.5" : "flex-col gap-2")}>
           <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-brand text-[13px] font-semibold text-white">V</span>
           {wide && (
-            <span className="min-w-0 flex-1 truncate text-[14px] font-semibold" title="Workspace. The demo calls this Olympia; this build is the Valden brand.">
+            <span className="min-w-0 flex-1 truncate text-[14px] font-semibold" title="Valden sourcing workspace">
               Valden
             </span>
           )}
@@ -103,20 +124,6 @@ function Shell() {
             {wide ? <PanelLeftClose className="size-4" strokeWidth={1.6} /> : <PanelLeftOpen className="size-4" strokeWidth={1.6} />}
           </button>
         </div>
-        <button
-          onClick={() => window.dispatchEvent(new Event("open-command-palette"))}
-          aria-label="Search and go to (⌘K)"
-          title="Search and go to (⌘K)"
-          className={cx("mb-2 shrink-0 rounded-lg border border-edge bg-white text-[#6b6c72] hover:text-ink", wide ? "mx-1 flex h-[30px] items-center gap-2 px-2.5 text-[13px]" : "grid size-[34px] place-items-center")}
-        >
-          <Search className="size-4 shrink-0" strokeWidth={1.6} />
-          {wide && (
-            <>
-              <span className="flex-1 text-left">Search</span>
-              <kbd className="rounded border border-edge px-1 font-sans text-[10.5px]">⌘K</kbd>
-            </>
-          )}
-        </button>
         <nav className={cx("scroll-thin flex flex-1 flex-col gap-0.5 overflow-y-auto", !wide && "items-center gap-1.5")}>
           {NAV.map(({ to, label, icon: Icon }) => {
             const active = navActive(path, to);
@@ -164,7 +171,6 @@ const root = createRootRoute({
   component: () => (
     <ConfirmProvider>
       <Shell />
-      <CommandPalette />
     </ConfirmProvider>
   ),
 });
@@ -180,7 +186,6 @@ const routeTree = root.addChildren([
   createRoute({ getParentRoute: () => root, path: "/purchase-orders/$id", component: PurchaseOrderPage }),
   createRoute({ getParentRoute: () => root, path: "/products", validateSearch: (s: Record<string, unknown>) => ({ q: text(s, "q") }), component: ProductsPage }),
   page("/suppliers", SuppliersPage),
-  createRoute({ getParentRoute: () => root, path: "/ask", validateSearch: (s: Record<string, unknown>) => ({ q: text(s, "q") }), component: AskPage }),
 ]);
 const router = createRouter({ routeTree });
 

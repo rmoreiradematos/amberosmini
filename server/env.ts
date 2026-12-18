@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { parseModelSpec, PROVIDER_API_KEY } from "./ai/model-spec";
 
-const MODEL_VARS = ["MODEL_BRAND", "MODEL_SUPPLIER", "MODEL_PARSER", "MODEL_ASSISTANT"] as const;
+const MODEL_VARS = ["MODEL_BRAND", "MODEL_SUPPLIER", "MODEL_PARSER"] as const;
 
 /** Every setting the server reads, validated once at startup. */
 const EnvSchema = z
@@ -12,7 +12,7 @@ const EnvSchema = z
     INNGEST_DEV: z.stringbool().default(true),
     /** The brand using the app. The catalog is scoped to it (ADR-002). */
     BRAND: z.string().default("valden"),
-    /** Stdout JSON logs: debug, info, warn, error. */
+    /** Stdout JSON logs: debug | info | warn | error. */
     LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
     /** When set, the same JSON lines are posted to a local OpenObserve. Empty means stdout only. */
     OPENOBSERVE_URL: z.string().optional(),
@@ -24,7 +24,6 @@ const EnvSchema = z
     MODEL_BRAND: z.string().default("fake"),
     MODEL_SUPPLIER: z.string().default("fake"),
     MODEL_PARSER: z.string().default("fake"),
-    MODEL_ASSISTANT: z.string().default("fake"),
     /** Present so startup can require the key when a MODEL_* uses that provider. */
     ANTHROPIC_API_KEY: z.string().optional(),
     GOOGLE_GENERATIVE_AI_API_KEY: z.string().optional(),

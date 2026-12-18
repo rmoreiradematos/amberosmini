@@ -149,12 +149,13 @@ Reviewers will test with a spreadsheet we have never seen.
 - One Playwright test, with fake models: upload quotation_1, resolve an ambiguous SKU, start the negotiation, trigger the curveball, accept the recommendation, convert to PO, see it in the PO list.
 - Runs with `bun run e2e` against the dev stack.
 
-## Docs and video script
+## Docs: architecture pack + Notion sync
 
 **Acceptance criteria**
-- README: what it is, how to run it (Postgres, Inngest, models), how to test with a new spreadsheet, and the architecture in one diagram.
-- `docs/DECISIONS.md` updated for every stage, including the migration story.
-- `docs/VIDEO.md`: a 10-minute walkthrough script (problem, demo with an unseen spreadsheet, curveball, PO, architecture, trade-offs, 30 seconds on how the factory built it).
+- README is runbook-only; architecture, database, stack, decisions and factory docs live under `docs/` / `factory/` and sync to Notion via `bun run docs:sync`.
+- `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/STACK.md` cover request paths, schemas, tech justifications, factory security layers cross-link, small-PR rationale, and scale notes.
+- `docs/DECISIONS.md` / `docs/PLAN.md` (`web`/`server` naming) kept current; no `docs/VIDEO.md`.
+- Diagram images under `docs/images/` linked from Architecture and Database.
 
 ## Logs: browser activity in the same stream
 

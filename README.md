@@ -1,153 +1,223 @@
-# AmberOS mini: quote → negotiation → PO
+# AmberOS mini
 
-A brand uploads a messy supplier quotation (XLSX). The system parses it, matches it to the catalog, negotiates with other suppliers through AI agents, recommends a winner with its reasoning, and converts the winning negotiation into a purchase order. A Chief of Staff agent answers questions over all of it, and ⌘K takes you anywhere from a sentence.
+A sourcing application for garment brands to ingest messy supplier quotation spreadsheets, match products against the canonical catalog, negotiate bilaterally with three supplier AI agents, handle mid-negotiation capacity curveballs without restarting, and convert approved recommendations into transactional Purchase Orders.
 
-Built for the Amber coding challenge on Amber's stack: Bun, Hono, Postgres with Drizzle, Inngest for durable execution, Mastra for agents, React with Vite and TanStack.
+## Architecture Overview
 
-- [docs/PLAN.md](docs/PLAN.md): what the data looks like, the architecture and the build stages
-- [docs/DECISIONS.md](docs/DECISIONS.md): architecture decisions and their trade-offs
-- [docs/VIDEO.md](docs/VIDEO.md): a 10-minute demo walkthrough script
-- [factory/README.md](factory/README.md): how features get built: Notion card → agent → checks → review → commit
+AmberOS mini is built as a **modular monolith** in TypeScript with deterministic commercial logic and structurally validated AI agents:
 
-## What it does
+- **API & Runtime**: Bun + Hono (`server/app.ts`)
+- **Database**: PostgreSQL + Drizzle ORM (`drizzle/`, one schema per module)
+- **Durable Workflows**: Inngest (`server/inngest/`) — Round 1 bilateral offers/counters, durable post-Round-1 capacity checkpoint (`step.waitForEvent`), Round 2 adaptive re-evaluation, and idempotent post-commit PO effects
+- **AI Agents & Structured Fallbacks**: Mastra + Vercel AI SDK (`server/ai/`, `server/modules/negotiation/agents.ts`) with deterministic offline simulation (`MODEL_*=fake`) as the default
+- **Frontend**: React 19 + TanStack Router + TanStack Query + Tailwind CSS (`web/src/`)
 
-1. **Upload** a supplier XLSX; the parser resolves merged cells, detects headers (EN/ZH/ES/PT), finds price tiers in rows, columns or across sheets, and flags swapped price/quantity columns.
-2. **Match** each line to the `valden` catalog with explicit outcomes (`exact`, `corrected`, `ambiguous`, `unmatched`). Ambiguous and unmatched lines must be resolved before negotiating.
-3. **Negotiate** with three supplier agents (structured offers via tools) while a brand agent counters; each turn is a durable Inngest step.
-4. **Curveball** after round 1: partial fulfilment from a supplier re-plans the award without restarting the workflow.
-5. **Recommend** with deterministic scoring driven by your guidance note; the brand agent explains the numbers.
-6. **Convert to PO** idempotently (one PO per awarded supplier), then list and inspect POs.
+Core domain modules (`server/modules/`):
 
-## Architecture
+- `catalog/` — Brand product catalog (`products.csv`) and multi-tier SKU matching (`exact`, `corrected`, `ambiguous`, `unmatched`)
+- `suppliers/` — Authoritative profiles for Supplier 1, Supplier 2, and Supplier 3 (quality ratings, lead times, payment terms)
+- `quotes/` — Deterministic XLSX parser (multilingual headers, merged cells, multi-table worksheets, localized numbers, cell-level discount & total checks, duplicate canonical SKU detection, blocking vs warning review issues) + structured LLM fallback for unknown headers
+- `negotiation/` — Buyer guidance interpretation (relative priorities + hard lead-time and upfront payment constraints), bilateral 3-supplier negotiation, deterministic multi-criteria scorer, integer SKU allocation verifier, and grounded Brand Agent explanation
+- `purchasing/` — Explicit human approval, `Idempotency-Key`, `SELECT ... FOR UPDATE` row locking, stale-recommendation protection (`409`), transactional outbox, and downstream event deduplication
 
-Modular monolith: each module owns its Postgres schema and exposes a small API; cross-module effects go through that API or Inngest events.
+---
 
-```mermaid
-flowchart LR
-  subgraph web["Web (Vite + React + TanStack)"]
-    pages[Quotes · Negotiations · Orders · Partners]
-    assistant[Chief of Staff · ⌘K]
-  end
+## 1. Prerequisites
 
-  subgraph api["API (Bun + Hono)"]
-    catalog[catalog]
-    suppliers[suppliers]
-    quotes[quotes]
-    negotiation[negotiation]
-    purchasing[purchasing]
-    assistMod[assistant]
-  end
+- [Bun](https://bun.sh) `>= 1.2`
+- Docker + Docker Compose (for PostgreSQL)
 
-  web -->|"HTTP JSON / RPC types"| api
-  api --> PG[(Postgres\nDrizzle schemas)]
-  INN[Inngest dev server] <-->|"functions + events"| api
-  negotiation -->|"Mastra agents\nin step.run"| INN
-```
+No API keys, paid accounts, or external services are required to run the full application and test suite.
 
-Golden rules (see [docs/DECISIONS.md](docs/DECISIONS.md)): **agents propose, code decides**; **negotiation model calls are durable steps**; **commits are explicit** (idempotent PO conversion with post-commit events). The one model call on upload, mapping a header the dictionary missed, is not a step: it times out and the column stays unplaced (ADR-028).
+---
 
-## Run it
+## 2. Place Challenge Data Files
 
-Requirements: [Bun](https://bun.sh) 1.3+ and Docker (for Postgres).
+The challenge data files are gitignored and supplied separately. Copy them into `fixtures/`:
 
-The challenge data is not in git. Copy it in before anything else:
-
-```
+```text
 fixtures/catalog/products.csv
-fixtures/quotations/quotation_1.xlsx … quotation_4.xlsx
+fixtures/quotations/quotation_1.xlsx
+fixtures/quotations/quotation_2.xlsx
+fixtures/quotations/quotation_3.xlsx
+fixtures/quotations/quotation_4.xlsx
 ```
 
-### Postgres
+---
+
+## 3. Installation
 
 ```bash
 bun install
 cp .env.example .env
-bun run db:up               # Postgres 16 via docker compose; DATABASE_URL in .env
-bun run seed                # 10,053 SKUs from products.csv; suppliers seed on API startup
 ```
 
-Schema changes on `main` ship with migrations under `drizzle/`. Card branches change schema only; migrations are generated at merge time (`bun run factory:merge`) — see ADR-015–017 in [docs/DECISIONS.md](docs/DECISIONS.md).
+By default, `.env.example` configures deterministic offline simulation:
 
-### Inngest and the app
-
-`bun dev` starts three processes:
-
-| Process | Port | Role |
-|--------|------|------|
-| API (`server/index.ts`) | 3000 | Hono routes; `POST /api/inngest` serves Inngest functions |
-| Inngest dev server | 8288 | Durable steps for negotiation and PO side-effects |
-| Vite web | 5173 | UI |
-
-Open http://localhost:5173. The Inngest UI at http://localhost:8288 shows each function run, step, retry and `waitForEvent` (curveball).
-
-### Logs
-
-`docker compose up -d logs` starts [OpenObserve](https://openobserve.ai) on http://127.0.0.1:5080. With `OPENOBSERVE_URL` set, every JSON line from the API (HTTP, Inngest, model calls, and browser events posted to `/api/logs`) is copied there. The stream is `amberosmini`. Login is `ZO_ROOT_USER_EMAIL` / `ZO_ROOT_USER_PASSWORD` (default `root@example.com` / `LocalDev-Aa1`).
-
-On a Cursor VM, publish the UI with `ngrok http 5080` only after changing that password. Leaving `OPENOBSERVE_URL` empty keeps the lines on stdout and in the Activity panel.
-
-Set in `.env` for local Inngest:
-
-```
-INNGEST_DEV=1
-INNGEST_BASE_URL=http://localhost:8288
+```dotenv
+MODEL_BRAND=fake
+MODEL_SUPPLIER=fake
+MODEL_PARSER=fake
 ```
 
-### Models
+The sidebar health badge always displays the active AI mode (`Simulated AI (offline)` vs `Live AI enabled` vs `Mixed AI mode`), and `GET /api/health` returns `{ ok: true, modelMode }`.
 
-Each role picks a model from `.env` (`MODEL_BRAND`, `MODEL_SUPPLIER`, `MODEL_PARSER`, `MODEL_ASSISTANT`). Values are `anthropic/<model>`, `google/<model>`, or `fake`.
+---
 
-| Variable | Typical use |
-|----------|-------------|
-| `MODEL_BRAND` | Brand agent during negotiation and recommendation explanation |
-| `MODEL_SUPPLIER` | Supplier agent turns |
-| `MODEL_PARSER` | Header mapping when the dictionary misses a column label |
-| `MODEL_ASSISTANT` | ⌘K tie-breaks and Chief of Staff tool planning |
+## 4. Database Startup & Migrations
 
-**No API key:** set every `MODEL_*` to `fake`. Negotiation and parser fallbacks use a deterministic fake model; ⌘K and the Chief of Staff use keyword rules only.
+Start PostgreSQL via Docker Compose:
 
-**With Anthropic or Google:** set `ANTHROPIC_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` and point the `MODEL_*` vars at real models (see `.env.example`).
+```bash
+bun run db:up
+```
+
+Database migrations in `drizzle/` run automatically when the server starts or when seeding the catalog. You can also verify migration hygiene and schema drift at any time:
+
+```bash
+bun run check:migrations
+bun run db:drift
+```
+
+---
+
+## 5. Catalog Seeding
+
+Load `fixtures/catalog/products.csv` (9,133 Valden products) and seed the three supplier profiles:
+
+```bash
+bun run seed
+```
+
+---
+
+## 6. Application Startup
+
+Start the API server (`:3000`), local Inngest dev server (`:8288`), and Vite frontend (`:5173`) together:
 
 ```bash
 bun dev
 ```
 
-## Test with a new spreadsheet
+---
 
-The challenge includes four fixtures; reviewers may upload a fifth, unseen file. To exercise the same path locally:
+## 7. Opening the UI
 
-1. **Prepare the file** — XLSX only. Keep supplier letterhead, merged cells and multi-sheet tiers; the parser is built for those patterns, not for a single clean CSV export.
-2. **Start the stack** — `bun run db:up`, `bun run seed`, `MODEL_*=fake bun dev` (fake models make negotiation fast and free).
-3. **Upload** — Quotes → drop the file (or use the file input). Parsing runs synchronously on upload; large sheets may take a few seconds. The sidebar uses Amber’s module names; what this build runs versus what the Amber demo shows is in [docs/AMBER-PARITY.md](docs/AMBER-PARITY.md).
-4. **Review** — Open the quotation. Check **Issues** (swapped price/qty, formula mismatches, unknown headers). Resolve **ambiguous** SKUs with the dropdown; **exclude** unmatched lines you do not want on the PO.
-5. **Guidance note** — Add priorities ("favour lead time", "30-day deadline"). Weights and hard constraints are shown back before you negotiate.
-6. **Negotiate** — Start negotiation when the page says you are ready. Watch the transcript and the Inngest run. After round 1, use **Supplier 2 can only fulfill 60%. Re-evaluate** to send the curveball.
-7. **PO** — When status is decided, **Convert to PO**. Confirm the PO list and detail pages; use ⌘K or the Chief of Staff to jump back ("POs this week", "why did supplier 3 win?").
+Open [http://localhost:5173](http://localhost:5173) in your browser.
 
-**Automated coverage:** `bun run check` runs typecheck, migration drift, and Bun tests (parser, matcher, negotiation with fake models, idempotent PO conversion). Parser and matcher tests include generated adversarial workbooks; see [docs/PLAN.md](docs/PLAN.md#testing-strategy). Browser E2E (upload → PO) is described in [docs/BACKLOG.md](docs/BACKLOG.md) and ADR-018/019 in [docs/DECISIONS.md](docs/DECISIONS.md).
+Primary navigation areas:
 
-## Check it
+- **Quotations** (`/`) — Upload `.xlsx` files, inspect parser issues, resolve ambiguous SKUs, confirm quantities, enter buyer guidance, and start negotiations
+- **Negotiations** (`/negotiations`) — Monitor live bilateral transcripts across Supplier 1, Supplier 2, and Supplier 3, trigger or bypass the Round-1 capacity curveball, and inspect the persisted `FinalRecommendation`
+- **Purchase Orders** (`/purchase-orders`) — View issued POs, statuses, totals, payment schedules, and navigate back to the originating negotiation
+- **Products** (`/products`) — Search the seeded `products.csv` catalog
+- **Suppliers** (`/suppliers`) — Inspect the three supplier profiles
+
+---
+
+## 8. Complete Negotiation Walkthrough
+
+1. On **Quotations**, upload `fixtures/quotations/quotation_3.xlsx` (or any unseen supplier `.xlsx`).
+2. Review any **blocking commercial issues**:
+   - Resolve ambiguous SKU `AP004-GLW-28` by choosing the intended catalog SKU.
+   - Exclude unmatched SKUs (or duplicate canonical SKUs if present).
+   - Acknowledge reviewed blocking parser notices (such as `conflicting-tier` on `MM025-GLW-L` across sheets).
+   - Confirm purchase quantities (for `quotation_3.xlsx`, click **Each SKU at its lower breakpoint**).
+3. Enter natural-language buyer guidance, for example:
+   `Prioritize quality and lead time over cost, with a maximum delivery deadline of 30 days.`
+   Inspect the live weight breakdown and hard constraints displayed below the note.
+4. Click **Start negotiation**. All three supplier agents submit opening offers and the Brand Agent bilaterally counters each supplier.
+
+---
+
+## 9. Triggering the Capacity Curveball (or Continuing Immediately)
+
+Once Round 1 completes, the negotiation pauses at the durable post-Round-1 checkpoint (`step.waitForEvent("wait-capacity-change")`) with two explicit actions:
+
+- **Supplier 2 can only fulfill 60%. Re-evaluate** — Updates Supplier 2 capacity to 60%, preserves all Round 1 history without restarting, runs adaptive Round 2 bilateral Brand Agent counters for the 60% allocation and the 40% remaining volume, collects revised offers, and computes the optimal feasible package (typically a 60/40 split award with exact integer SKU conservation).
+- **Continue without capacity changes** — Resumes immediately into Round 2 with 100% capacities (no need to wait for the 10-minute durable timeout fallback).
+
+---
+
+## 10. Converting the Recommendation into Purchase Orders
+
+1. When the negotiation status becomes `completed`, inspect the **Final Recommendation** card: awarded supplier(s), shares, total purchase cost vs. net baseline quotation, expected complete lead time, payment terms, supplier comparison table, exact per-SKU allocations, and explanation.
+2. Click **Convert to PO** to open the commercial confirmation modal.
+3. Click **Confirm & Issue PO**. One Purchase Order per awarded supplier is created atomically in PostgreSQL using `Idempotency-Key`, row locking (`SELECT ... FOR UPDATE`), recommendation version validation, and a transactional outbox.
+4. Open **Purchase Orders** to inspect issued POs and click **Back to source negotiation** to trace any PO back to its originating negotiation.
+
+---
+
+## 11. Running Automated Checks
+
+Run all static and automated checks (deterministic fake mode):
 
 ```bash
-bun run check               # typecheck + migration checks + tests (PGlite in-process: no Docker for tests)
+bun run typecheck
+bun run check:migrations
+bun run db:drift
+bun run test
+bun run build
 ```
 
-## Layout
+Or run the bundled check script:
 
+```bash
+bun run check
 ```
-server/
-  app.ts                Hono routes; /api/inngest serves the Inngest functions
-  env.ts                every setting, validated at startup
-  db/                   Drizzle client (Postgres, or PGlite in tests) and the schema index
-  ai/                   model resolution per role, Mastra agents, the fake model
-  inngest/              Inngest client and function registry
-  modules/              catalog · suppliers · assistant (Chief of Staff, ⌘K) · quotes · negotiation · purchasing,
-                        each owning its Postgres schema
-  platform/pdf.ts       a dependency-free PDF writer for exported tables
-factory/                the software factory (Notion → Claude Code → checks → review → AmberCop)
-web/src/                React app (TanStack Router + Query): sidebar shell, ⌘K palette, pages
-fixtures/               the challenge catalog and quotations (gitignored: copied in by hand)
-drizzle/                generated migrations (on main; card branches carry schema only)
-tests/
-e2e/                    Playwright smoke / golden path when present (see DECISIONS ADR-018–019)
+
+Run the Playwright end-to-end golden path (with `bun dev` running against Postgres):
+
+```bash
+bun run e2e:install # first time only
+bun run e2e
 ```
+
+---
+
+## 12. Enabling Real AI Models
+
+AmberOS mini supports Anthropic and Google Generative AI providers via environment variables in `.env`. Set the provider/model identifier and the corresponding API key:
+
+```dotenv
+MODEL_BRAND=anthropic/claude-sonnet-4-5
+MODEL_SUPPLIER=anthropic/claude-haiku-4-5
+MODEL_PARSER=anthropic/claude-haiku-4-5
+ANTHROPIC_API_KEY=your-anthropic-key
+```
+
+Or with Google models:
+
+```dotenv
+MODEL_BRAND=google/gemini-2.5-flash
+MODEL_SUPPLIER=google/gemini-2.5-flash
+MODEL_PARSER=google/gemini-2.5-flash
+GOOGLE_GENERATIVE_AI_API_KEY=your-google-key
+```
+
+Restart `bun dev`. The UI health indicator switches from **Simulated AI (offline)** to **Live AI enabled**.
+
+You can also run the core prompt evaluations against live models:
+
+```bash
+bun run eval
+```
+
+---
+
+## 13. Main Architectural Decisions
+
+1. **Agents propose, deterministic code decides, humans approve, transactions commit**: Supplier and Brand agents negotiate through schema-validated tools (`submit_offer`, `counter_offer`). Hard constraints (price floors, concession limits, delivery deadlines, upfront payment caps, integer SKU capacity allocation) and multi-criteria scoring live in deterministic TypeScript.
+2. **Single source of truth (`FinalRecommendation`)**: Once Round 2 finishes, the scored recommendation, verified integer SKU allocations, capacities, and explanation are persisted as a versioned `FinalRecommendation` on the negotiation row. UI display and PO conversion consume that exact snapshot — PO conversion never silently re-scores.
+3. **Durable event-driven negotiation**: Inngest step memoization ensures Round 1 offers and counters are never re-executed when a mid-negotiation capacity change arrives or if a process restarts.
+4. **Defensive spreadsheet ingestion**: Deterministic multilingual header recognition, multi-table worksheet extraction, Excel `numFmt`-aware discount/currency parsing, and blocking vs. warning issue classification protect downstream negotiations from corrupt commercial inputs.
+5. **Transactional PO issuance**: `Idempotency-Key`, `SELECT ... FOR UPDATE`, recommendation version/capacity re-validation, transactional outbox (`po_outbox`), and downstream event deduplication (`po_processed_events`) prevent duplicate POs and isolate post-commit event delivery failures.
+
+---
+
+## 14. Known Limitations & Production Trade-offs
+
+- **No authentication / multi-tenancy**: Scoped to a single brand workspace (`BRAND=valden`) as appropriate for the hiring challenge. Production deployment would add RBAC, tenant isolation, and approval hierarchies.
+- **Currency normalization**: Quotations retain their native currency (`USD`, `EUR`, `BRL`, etc.) without live FX conversion; multi-currency quotations are flagged as blocking for buyer review.
+- **Outbox relay scheduler**: `po_outbox` rows are flushed immediately post-commit and on retries; a production deployment would add a background cron worker to sweep any transiently deferred outbox rows automatically.
+- **Optional log shipping**: Structured JSON logs write to stdout by default; local OpenObserve shipping is optional via `OPENOBSERVE_URL`.

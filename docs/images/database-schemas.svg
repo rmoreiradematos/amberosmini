@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="520" viewBox="0 0 1040 520" role="img" aria-label="AmberOS mini database schemas">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9 z" fill="#98a2b3"/>
+    </marker>
+    <style>
+      .title { font: 600 16px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #101828; }
+      .sub { font: 400 11px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #667085; }
+      .schema { font: 600 12px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #101828; }
+      .table { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #344054; }
+      .child { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #475467; }
+      .legend { font: 400 11px ui-sans-serif, system-ui, -apple-system, sans-serif; fill: #475467; }
+      .panel { fill: #fff; stroke: #d0d5dd; stroke-width: 1; }
+      .head { fill: #f9fafb; }
+      .xref { stroke: #98a2b3; stroke-width: 1.25; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="1040" height="520" fill="#fff"/>
+  <text x="24" y="30" class="title">AmberOS mini — Postgres schemas</text>
+  <text x="24" y="48" class="sub">Each box is a schema. Indented names are child tables with in-module FKs. Dashed arrows are text ids across schemas (no FK).</text>
+
+  <line class="xref" x1="780" y1="28" x2="840" y2="28"/>
+  <text x="848" y="32" class="legend">text id (no FK)</text>
+
+  <!-- catalog -->
+  <g transform="translate(40,80)">
+    <rect width="200" height="88" rx="4" class="panel"/>
+    <rect width="200" height="28" class="head"/>
+    <line x1="0" y1="28" x2="200" y2="28" stroke="#d0d5dd"/>
+    <text x="12" y="19" class="schema" dominant-baseline="central">catalog</text>
+    <text x="12" y="54" class="table">products</text>
+    <text x="12" y="74" class="sub">unique (brand, sku)</text>
+  </g>
+
+  <!-- suppliers -->
+  <g transform="translate(280,80)">
+    <rect width="200" height="88" rx="4" class="panel"/>
+    <rect width="200" height="28" class="head"/>
+    <line x1="0" y1="28" x2="200" y2="28" stroke="#d0d5dd"/>
+    <text x="12" y="19" class="schema" dominant-baseline="central">suppliers</text>
+    <text x="12" y="54" class="table">suppliers</text>
+    <text x="12" y="74" class="sub">role · quality · terms</text>
+  </g>
+
+  <!-- assistant -->
+  <g transform="translate(720,80)">
+    <rect width="280" height="88" rx="4" class="panel"/>
+    <rect width="280" height="28" class="head"/>
+    <line x1="0" y1="28" x2="280" y2="28" stroke="#d0d5dd"/>
+    <text x="12" y="19" class="schema" dominant-baseline="central">assistant</text>
+    <text x="12" y="54" class="table">threads</text>
+    <text x="28" y="74" class="child">messages · files</text>
+  </g>
+
+  <!-- quotes -->
+  <g transform="translate(40,210)">
+    <rect width="280" height="160" rx="4" class="panel"/>
+    <rect width="280" height="28" class="head"/>
+    <line x1="0" y1="28" x2="280" y2="28" stroke="#d0d5dd"/>
+    <text x="12" y="19" class="schema" dominant-baseline="central">quotes</text>
+    <text x="12" y="54" class="table">quotations</text>
+    <text x="28" y="78" class="child">quotation_lines</text>
+    <text x="44" y="102" class="child">quotation_tiers</text>
+    <text x="28" y="126" class="child">quotation_issues</text>
+    <text x="12" y="150" class="sub">FK parent → child inside schema</text>
+  </g>
+
+  <!-- negotiation -->
+  <g transform="translate(360,210)">
+    <rect width="240" height="160" rx="4" class="panel"/>
+    <rect width="240" height="28" class="head"/>
+    <line x1="0" y1="28" x2="240" y2="28" stroke="#d0d5dd"/>
+    <text x="12" y="19" class="schema" dominant-baseline="central">negotiation</text>
+    <text x="12" y="54" class="table">negotiations</text>
+    <text x="28" y="86" class="child">messages</text>
+    <text x="28" y="118" class="child">offers</text>
+    <text x="12" y="150" class="sub">FK parent → child inside schema</text>
+  </g>
+
+  <!-- purchasing -->
+  <g transform="translate(720,210)">
+    <rect width="280" height="160" rx="4" class="panel"/>
+    <rect width="280" height="28" class="head"/>
+    <line x1="0" y1="28" x2="280" y2="28" stroke="#d0d5dd"/>
+    <text x="12" y="19" class="schema" dominant-baseline="central">purchasing</text>
+    <text x="12" y="54" class="table">purchase_orders</text>
+    <text x="28" y="86" class="child">po_outbox</text>
+    <text x="12" y="118" class="table">convert_idempotency_keys</text>
+    <text x="12" y="150" class="sub">FK parent → child inside schema</text>
+  </g>
+
+  <!-- cross-schema refs only -->
+  <path class="xref" d="M140 168 V202"/>
+  <text x="148" y="190" class="legend">sku text</text>
+
+  <path class="xref" d="M380 124 H480 V202"/>
+  <text x="430" y="116" text-anchor="middle" class="legend">supplierId</text>
+
+  <path class="xref" d="M600 280 H712"/>
+  <text x="656" y="268" text-anchor="middle" class="legend">negotiationId</text>
+
+  <text x="24" y="420" class="sub">Cross-schema ids (quotation_id, negotiation_id, supplierId) are validated by the owning module API — Postgres has no FK between schemas (ADR-008).</text>
+</svg>

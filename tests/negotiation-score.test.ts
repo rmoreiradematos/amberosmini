@@ -66,8 +66,27 @@ describe("parseGuidance", () => {
     expect(speed.weights.leadTime).toBeGreaterThan(speed.weights.landedCost);
   });
 
-  test("hard lead-time deadline becomes a constraint", () => {
-    const g = parseGuidance("must ship within 30 days");
+  test("hard lead-time deadline becomes a constraint across natural phrasings", () => {
+    expect(parseGuidance("must ship within 30 days").constraints.maxLeadTimeDays).toBe(30);
+    expect(parseGuidance("30 day deadline.").constraints.maxLeadTimeDays).toBe(30);
+    expect(parseGuidance("Must deliver within 20 days.").constraints.maxLeadTimeDays).toBe(20);
+    expect(parseGuidance("Prioritize cost, but delivery cannot exceed 30 days.").constraints.maxLeadTimeDays).toBe(30);
+    expect(
+      parseGuidance("Prioritize quality and lead time over cost, with a maximum delivery deadline of 30 days.")
+        .constraints.maxLeadTimeDays,
+    ).toBe(30);
+  });
+
+  test("minimize upfront payment boosts paymentCash weight", () => {
+    const balanced = parseGuidance("");
+    const cash = parseGuidance("Minimize upfront payment.");
+    expect(cash.weights.paymentCash).toBeGreaterThan(balanced.weights.paymentCash);
+  });
+
+  test("quality over cost boosts quality and de-emphasizes cost", () => {
+    const g = parseGuidance("Prioritize quality and lead time over cost, with a maximum delivery deadline of 30 days.");
+    expect(g.weights.quality).toBeGreaterThan(g.weights.landedCost);
+    expect(g.weights.leadTime).toBeGreaterThan(g.weights.landedCost);
     expect(g.constraints.maxLeadTimeDays).toBe(30);
   });
 });
@@ -212,6 +231,69 @@ describe("recommend", () => {
     });
     expect(result.awards.some((a) => a.supplierId === "sup_3")).toBe(false);
     expect(Math.max(...result.awards.map((a) => a.offer.leadTimeDays))).toBeLessThanOrEqual(40);
+  });
+
+  test("impossible hard constraint returns no_feasible_award instead of silently relaxing it", () => {
+    const result = recommend({
+      guidanceNote: "Must deliver within 5 days.",
+      candidates: [
+        candidate({ supplierId: "sup_1", leadTimeDays: 50 }),
+        candidate({ supplierId: "sup_2", leadTimeDays: 25 }),
+        candidate({ supplierId: "sup_3", leadTimeDays: 15 }),
+      ],
+    });
+    expect(result.status).toBe("no_feasible_award");
+    expect(result.kind).toBe("none");
+    expect(result.awards).toEqual([]);
+    expect(result.violations.length).toBeGreaterThan(0);
+    expect(result.violations[0]).toMatch(/5-day/i);
+  });
+
+  test("quality preference changes the outcome away from the cheapest supplier", () => {
+    const result = recommend({
+      guidanceNote: "Quality matters more than price.",
+      candidates: [
+        candidate({ supplierId: "sup_1", leadTimeDays: 50, lines: lines.map((l) => ({ ...l, unitPrice: l.unitPrice * 0.95 })) }),
+        candidate({
+          supplierId: "sup_2",
+          leadTimeDays: 25,
+          paymentTerms: "40/60",
+          instalments: [
+            { pct: 40, when: "order" },
+            { pct: 60, when: "shipment" },
+          ],
+          lines: lines.map((l) => ({ ...l, unitPrice: l.unitPrice * 1.15 })),
+        }),
+        candidate({
+          supplierId: "sup_3",
+          leadTimeDays: 15,
+          paymentTerms: "100% upfront",
+          instalments: [{ pct: 100, when: "order" }],
+          lines: lines.map((l) => ({ ...l, unitPrice: l.unitPrice * 1.05 })),
+        }),
+      ],
+    });
+    expect(result.status).toBe("feasible");
+    expect(result.awards[0]!.supplierId).toBe("sup_2");
+  });
+
+  test("explanation falls back deterministically if the model fails or hallucinates numbers", async () => {
+    const decision = recommend({
+      guidanceNote: "Prioritize quality and lead time over cost",
+      candidates: [
+        candidate({ supplierId: "sup_1", leadTimeDays: 50 }),
+        candidate({ supplierId: "sup_2", leadTimeDays: 25 }, 60),
+        candidate({ supplierId: "sup_3", leadTimeDays: 15 }),
+      ],
+    });
+    // Model hallucinates a fake number (999999) → fallback must catch and replace it.
+    setFakeResponder(() => "Recommend sup_2 with invented savings of $999999.");
+    const text = await explainRecommendation({
+      guidanceNote: "Prioritize quality and lead time over cost",
+      recommendation: decision,
+    });
+    expect(text).not.toContain("999999");
+    expect(text).toMatch(/Recommend|No feasible/i);
   });
 });
 

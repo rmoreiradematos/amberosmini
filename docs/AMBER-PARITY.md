@@ -2,6 +2,8 @@
 
 Apples-to-apples comparison of AmberOS mini with the Amber product, from the marketing site ([amber.ai](https://amber.ai)) and the product demo recorded on 17 Dec 2026 (`demo.amber.ai`, workspace Olympia, about 6½ minutes). Times below are that recording.
 
+How this build is wired: [ARCHITECTURE.md](./ARCHITECTURE.md). Gap pages (`web/src/pages/gaps.tsx`, Settings) stay honest — names only, no fake data.
+
 The sidebar in this build uses Amber’s module names. A page that this build actually runs says so. A page that only exists in the demo says what the demo shows and does not invent records. The only follow-up card is the UI dock for the Chief of Staff. The modules below are not tickets.
 
 ## Names

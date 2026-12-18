@@ -7,8 +7,6 @@ import { env } from "../server/env";
 import {
   formatEvalTable,
   gradeBrandCounter,
-  gradeCmdkIndex,
-  gradeCosPlan,
   gradeExplanationNumbers,
   gradeParserMappings,
   gradeSupplierOffer,
@@ -31,7 +29,6 @@ const prevModels = {
   MODEL_BRAND: env.MODEL_BRAND,
   MODEL_SUPPLIER: env.MODEL_SUPPLIER,
   MODEL_PARSER: env.MODEL_PARSER,
-  MODEL_ASSISTANT: env.MODEL_ASSISTANT,
 };
 
 afterEach(() => {
@@ -53,29 +50,6 @@ describe("prompt eval graders", () => {
       expected: { "Cód.": "sku" },
       mapped: [{ header: "Cód.", field: "quantity" }],
     }).pass).toBe(false);
-  });
-
-  test("CoS planner grader accepts the expected tools and rejects tools outside the allowlist", () => {
-    expect(
-      gradeCosPlan({
-        expectedTools: ["suppliers"],
-        actualTools: ["suppliers"],
-        allowedTools: ["find_products", "suppliers", "catalog_summary", "export_csv"],
-      }).pass,
-    ).toBe(true);
-    expect(
-      gradeCosPlan({
-        expectedTools: ["suppliers"],
-        actualTools: ["suppliers", "delete_database"],
-        allowedTools: ["find_products", "suppliers", "catalog_summary", "export_csv"],
-      }).pass,
-    ).toBe(false);
-  });
-
-  test("⌘K grader accepts the expected destination URL or -1", () => {
-    expect(gradeCmdkIndex({ expected: "/purchase-orders", index: 2, options: [{ url: "/" }, { url: "/products" }, { url: "/purchase-orders" }] }).pass).toBe(true);
-    expect(gradeCmdkIndex({ expected: -1, index: -1, options: [{ url: "/" }] }).pass).toBe(true);
-    expect(gradeCmdkIndex({ expected: "/products", index: 0, options: [{ url: "/" }] }).pass).toBe(false);
   });
 
   test("supplier grader requires submit_offer, baseline SKUs/qtys, and floor respect", () => {
@@ -133,20 +107,11 @@ describe("prompt eval runner (fake model)", () => {
       MODEL_BRAND: "fake",
       MODEL_SUPPLIER: "fake",
       MODEL_PARSER: "fake",
-      MODEL_ASSISTANT: "fake",
     });
 
     let parserCalls = 0;
-    let cosCalls = 0;
-    let cmdkCalls = 0;
-    const cmdkPrompts: string[] = [];
     setFakeResponder((call) => {
       if (/map the columns/i.test(call.system)) parserCalls++;
-      if (/route a sourcing manager/i.test(call.system)) cosCalls++;
-      if (/Pick the single destination/i.test(call.system)) {
-        cmdkCalls++;
-        cmdkPrompts.push(call.prompt);
-      }
       return defaultFakeResponder(call);
     });
 
@@ -156,17 +121,14 @@ describe("prompt eval runner (fake model)", () => {
         outDir,
         models: {
           parser: "fake",
-          assistant: "fake",
           brand: "fake",
           supplier: "fake",
         },
       });
 
       expect(parserCalls).toBeGreaterThan(0);
-      expect(cosCalls).toBeGreaterThan(0);
-      expect(cmdkCalls).toBeGreaterThan(0);
-      expect(report.cases.length).toBeGreaterThan(10);
-      expect(report.rows.length).toBe(6);
+      expect(report.cases.length).toBeGreaterThanOrEqual(8);
+      expect(report.rows.length).toBe(4);
       expect(report.rows.every((r) => typeof r.passRate === "number")).toBe(true);
       expect(report.rows.every((r) => typeof r.latencyMs === "number")).toBe(true);
       expect(report.rows.every((r) => typeof r.costUsd === "number")).toBe(true);
@@ -174,9 +136,6 @@ describe("prompt eval runner (fake model)", () => {
       // Golden set must all pass on the fake model (don't wait for bun run eval).
       const failed = report.cases.filter((c) => !c.pass);
       expect(failed).toEqual([]);
-
-      // not-a-place must send the original query into <typed>, not the stripped intent.
-      expect(cmdkPrompts.some((p) => /sing a song about negotiations/i.test(p))).toBe(true);
 
       // Parser fallback must record real usage (not hard-coded zeros).
       const parserCases = report.cases.filter((c) => c.prompt === "parser-header-fallback");

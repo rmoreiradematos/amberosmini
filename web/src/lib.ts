@@ -73,8 +73,21 @@ export function useAction<TVars = void, TRes = any>(fn: (v: TVars) => Promise<TR
   });
 }
 
-export const usd = (n: number | null | undefined, digits = 0) =>
-  n == null ? "—" : n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: digits, minimumFractionDigits: digits });
+export const money = (n: number | null | undefined, currency = "USD", digits = 2) => {
+  if (n == null) return "—";
+  try {
+    return n.toLocaleString("en-US", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: digits,
+      minimumFractionDigits: digits,
+    });
+  } catch {
+    return `${currency} ${n.toFixed(digits)}`;
+  }
+};
+
+export const usd = (n: number | null | undefined, digits = 0) => money(n, "USD", digits);
 
 export const num = (n: number) => n.toLocaleString("en-US");
 
