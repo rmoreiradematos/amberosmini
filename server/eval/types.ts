@@ -36,7 +36,6 @@ export type EvalReport = {
 
 export type EvalModels = {
   parser: string;
-  assistant: string;
   brand: string;
   supplier: string;
 };

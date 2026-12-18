@@ -39,12 +39,18 @@ describe("parseModelSpec", () => {
 });
 
 describe("parseEnv model settings", () => {
+  test("defaults all role models to deterministic offline fake mode", () => {
+    const env = parseEnv({});
+    expect(env.MODEL_BRAND).toBe("fake");
+    expect(env.MODEL_SUPPLIER).toBe("fake");
+    expect(env.MODEL_PARSER).toBe("fake");
+  });
+
   test("accepts valid MODEL_* specs when the provider key is set", () => {
     const env = parseEnv({
       MODEL_BRAND: "anthropic/claude-sonnet-5-5",
       MODEL_SUPPLIER: "google/gemini-3-flash",
       MODEL_PARSER: "fake",
-      MODEL_ASSISTANT: "fake",
       ANTHROPIC_API_KEY: "sk-test",
       GOOGLE_GENERATIVE_AI_API_KEY: "ga-test",
     });
@@ -58,7 +64,6 @@ describe("parseEnv model settings", () => {
         MODEL_BRAND: "anthropic/claude-sonnet-5-5",
         MODEL_SUPPLIER: "fake",
         MODEL_PARSER: "fake",
-        MODEL_ASSISTANT: "fake",
       }),
     );
     expect(anthropic.some((m) => m.includes("ANTHROPIC_API_KEY"))).toBe(true);
@@ -68,7 +73,6 @@ describe("parseEnv model settings", () => {
         MODEL_BRAND: "fake",
         MODEL_SUPPLIER: "google/gemini-3-flash",
         MODEL_PARSER: "fake",
-        MODEL_ASSISTANT: "fake",
         GOOGLE_GENERATIVE_AI_API_KEY: "",
       }),
     );
@@ -81,15 +85,13 @@ describe("parseEnv model settings", () => {
         MODEL_PARSER: "anthropc/claude-haiku-5-5",
         MODEL_BRAND: "fake",
         MODEL_SUPPLIER: "fake",
-        MODEL_ASSISTANT: "fake",
       }),
     );
     expect(badProvider.some((m) => m.includes('Unknown model provider "anthropc"'))).toBe(true);
 
     const missingId = envIssueMessages(() =>
       parseEnv({
-        MODEL_ASSISTANT: "anthropic",
-        MODEL_BRAND: "fake",
+        MODEL_BRAND: "anthropic",
         MODEL_SUPPLIER: "fake",
         MODEL_PARSER: "fake",
       }),

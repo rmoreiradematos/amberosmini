@@ -89,6 +89,7 @@ const CODES: Record<string, string> = { RMB: "CNY" };
 const ISO = ["USD", "EUR", "CNY", "RMB", "GBP", "JPY", "HKD", "MXN", "BRL", "CAD", "AUD", "INR", "VND", "THB", "TWD", "KRW", "CHF"];
 const WORDS: [RegExp, string][] = [
   [/美元|\bdollars?\b|\bd[oó]lar(es)?\b|US\$/iu, "USD"],
+  [/R\$|\breais\b|\breal\b/iu, "BRL"],
   [/人民币|\byuan\b/iu, "CNY"],
   [/欧元|\beuros?\b|€/iu, "EUR"],
   [/英镑|\bpounds?\b|£/iu, "GBP"],

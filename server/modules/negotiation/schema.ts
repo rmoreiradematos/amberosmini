@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { check, integer, jsonb, pgSchema, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import type { BaselineLine, Offer } from "./offer";
+import type { FinalRecommendation } from "./recommendation";
 
 /** The negotiation module owns this Postgres schema (ADR-008). */
 export const negotiationSchema = pgSchema("negotiation");
@@ -22,6 +23,16 @@ export const negotiations = negotiationSchema.table(
     status: text("status").$type<NegotiationStatus>().notNull().default("pending"),
     guidanceNote: text("guidance_note").notNull().default(""),
     baseline: jsonb("baseline").$type<BaselineLine[]>().notNull(),
+    currency: text("currency").notNull().default("USD"),
+    /** Supplier capacity ceilings (0–100), updated by mid-negotiation curveball events. */
+    supplierCapacities: jsonb("supplier_capacities")
+      .$type<Record<string, number>>()
+      .notNull()
+      .default({ sup_1: 100, sup_2: 100, sup_3: 100 }),
+    /** Persisted single source of truth for the final recommendation (UI, agents, CoS, PO conversion). */
+    finalRecommendation: jsonb("final_recommendation").$type<FinalRecommendation | null>(),
+    /** Monotonic version incremented whenever finalRecommendation is persisted; guards against stale PO conversion. */
+    recommendationVersion: integer("recommendation_version").notNull().default(0),
     /** Quotes module id — no FK: modules never reference another module's tables (ADR-008). */
     quotationId: text("quotation_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

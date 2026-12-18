@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ruleFor, signatureOfCheck } from "../factory/cop";
 import { checkMigrations, lintMigration, pendingMigrations } from "../scripts/migration-lint";
 
 const rules = (sql: string) => lintMigration(sql).findings.map((f) => f.rule);
@@ -122,13 +121,5 @@ describe("migration lint: which migrations", () => {
     const pending = await pendingMigrations(dir, "main");
     expect(pending.map((m) => m.file)).toEqual(["drizzle/0001_committed.sql", "drizzle/0002_untracked.sql"]);
     expect(pending[1]!.sql).toBe(`DROP TABLE "a";`);
-  });
-});
-
-describe("AmberCop: destructive migrations", () => {
-  test("a failed migration check has its own signature and rule", () => {
-    const { output } = checkMigrations([{ file: "drizzle/0001_x.sql", sql: `DROP TABLE "a"."b";` }]);
-    expect(signatureOfCheck(output)).toBe("destructive-migration");
-    expect(ruleFor("destructive-migration")).toContain("expand first, migrate data, contract in a later card");
   });
 });

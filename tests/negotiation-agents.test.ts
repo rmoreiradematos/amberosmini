@@ -282,78 +282,140 @@ describe("Mastra agents with fake model", () => {
   });
 });
 
-describe("full negotiation on the fake model", () => {
-  test("negotiate runs opening offers from all three suppliers and a brand counter without network", async () => {
-    const queue: Array<{ toolName: string; args: unknown } | string> = [];
-
-    for (const id of ["sup_1", "sup_2", "sup_3"] as const) {
-      const p = PERSONAS[id];
-      queue.push({
+describe("commercial offer validation invariants", () => {
+  test("rejects incomplete offers missing a baseline SKU", async () => {
+    scriptToolTurns([
+      {
         toolName: "submit_offer",
         args: {
-          leadTimeDays: p.leadTimeDays,
-          paymentTerms: p.paymentTerms,
-          instalments: p.instalments,
-          lines: baseline.map((l) => ({
-            sku: l.sku,
-            quantity: l.quantity,
-            unitPrice: Number((l.unitPrice * p.openPriceMultiplier).toFixed(4)),
-          })),
-          message: `${id} opening`,
+          leadTimeDays: 50,
+          paymentTerms: "33/33/33",
+          instalments: [
+            { pct: 33.34, when: "order" },
+            { pct: 33.33, when: "production" },
+            { pct: 33.33, when: "shipment" },
+          ],
+          // Missing OPP017-LGR-28-28
+          lines: [{ sku: "PHS001-OBS-XL", quantity: 5000, unitPrice: 7 }],
         },
-      });
-      queue.push("submitted");
-    }
-
-    queue.push({
-      toolName: "counter_offer",
-      args: {
-        supplierId: "sup_3",
-        leadTimeDays: 15,
-        paymentTerms: "30/70",
-        instalments: [
-          { pct: 30, when: "order" },
-          { pct: 70, when: "shipment" },
-        ],
-        lines: baseline.map((l) => ({ sku: l.sku, quantity: l.quantity, unitPrice: l.unitPrice * 0.98 })),
-        message: "Match quote price with staged payment",
       },
-    });
-    queue.push("countered");
+      "Incomplete offer.",
+    ]);
+    await expect(runSupplierTurn({ supplierId: "sup_1", baseline, prompt: "Submit opening." })).rejects.toThrow(
+      /Missing required baseline SKU/i,
+    );
+  });
 
-    // One concession reply from S3.
-    queue.push({
-      toolName: "submit_offer",
-      args: {
-        leadTimeDays: 15,
-        paymentTerms: "30/70",
-        instalments: [
-          { pct: 30, when: "order" },
-          { pct: 70, when: "shipment" },
-        ],
-        lines: baseline.map((l) => ({
-          sku: l.sku,
-          quantity: l.quantity,
-          unitPrice: Number((l.unitPrice * PERSONAS.sup_3.openPriceMultiplier * 0.97).toFixed(4)),
-        })),
-        message: "moved on price and terms",
+  test("rejects duplicate SKUs, invalid instalment sums, and below-minimum lead times", async () => {
+    scriptToolTurns([
+      {
+        toolName: "submit_offer",
+        args: {
+          leadTimeDays: 20, // sup_1 minLeadTimeDays is 40
+          paymentTerms: "50/50",
+          instalments: [
+            { pct: 50, when: "order" },
+            { pct: 30, when: "shipment" }, // sums to 80%
+          ],
+          lines: [
+            { sku: "PHS001-OBS-XL", quantity: 5000, unitPrice: 7 },
+            { sku: "PHS001-OBS-XL", quantity: 5000, unitPrice: 7 },
+            { sku: "OPP017-LGR-28-28", quantity: 1000, unitPrice: 45 },
+          ],
+        },
       },
-    });
-    queue.push("conceded");
+      "Invalid.",
+    ]);
+    await expect(runSupplierTurn({ supplierId: "sup_1", baseline, prompt: "Submit opening." })).rejects.toThrow(
+      /instalments must total 100%|Duplicate SKU|minimum feasible lead time/i,
+    );
+  });
 
-    const calls = scriptToolTurns(queue);
+  test("allows an agent to recover on retry when submit_offer returns a structured rejection", async () => {
+    const validLines = baseline.map((l) => ({
+      sku: l.sku,
+      quantity: l.quantity,
+      unitPrice: Number((l.unitPrice * PERSONAS.sup_1.openPriceMultiplier).toFixed(4)),
+    }));
+    scriptToolTurns([
+      // Attempt 1: missing SKU → rejected with structured error
+      {
+        toolName: "submit_offer",
+        args: {
+          leadTimeDays: 50,
+          paymentTerms: "33/33/33",
+          instalments: PERSONAS.sup_1.instalments,
+          lines: [validLines[0]!],
+        },
+      },
+      // Attempt 2: corrected offer with all baseline SKUs → accepted
+      {
+        toolName: "submit_offer",
+        args: {
+          leadTimeDays: 50,
+          paymentTerms: "33/33/33",
+          instalments: PERSONAS.sup_1.instalments,
+          lines: validLines,
+          message: "Corrected complete offer",
+        },
+      },
+      "Submitted.",
+    ]);
+    const offer = await runSupplierTurn({ supplierId: "sup_1", baseline, prompt: "Submit opening." });
+    expect(offer.lines).toHaveLength(2);
+    expect(offer.message).toBe("Corrected complete offer");
+  });
+
+  test("brand turn prompt explicitly includes quality ratings for all three suppliers", async () => {
+    const supplierOffer = sampleOffer({ supplierId: "sup_2", leadTimeDays: 25, paymentTerms: "40/60", instalments: PERSONAS.sup_2.instalments });
+    const calls = scriptToolTurns([
+      {
+        toolName: "counter_offer",
+        args: {
+          supplierId: "sup_2",
+          leadTimeDays: 22,
+          paymentTerms: "40/60",
+          instalments: PERSONAS.sup_2.instalments,
+          lines: baseline.map((l) => ({ sku: l.sku, quantity: l.quantity, unitPrice: l.unitPrice })),
+          message: "Counter to S2",
+        },
+      },
+      "Sent.",
+    ]);
+    await runBrandTurn({
+      baseline,
+      guidanceNote: "Prioritize quality over cost",
+      supplierOffer,
+      prompt: "Counter Supplier 2.",
+    });
+    const combinedPrompt = `${calls[0]!.system}\n${calls[0]!.prompt}`;
+    expect(combinedPrompt).toContain("4.7");
+    expect(combinedPrompt).toContain("sup_1");
+    expect(combinedPrompt).toContain("sup_2");
+    expect(combinedPrompt).toContain("sup_3");
+  });
+});
+
+describe("full bilateral negotiation on the fake model", () => {
+  test("negotiate runs opening offers, bilateral brand counters, and revised offers for all three suppliers", async () => {
     const result = await negotiate({
       baseline,
-      guidanceNote: "speed matters more than price",
+      guidanceNote: "Prioritize quality and lead time over cost",
       supplierIds: ["sup_1", "sup_2", "sup_3"],
     });
 
     expect(result.opening).toHaveLength(3);
     expect(result.opening.map((o) => o.supplierId).sort()).toEqual(["sup_1", "sup_2", "sup_3"]);
-    expect(result.brandCounter?.supplierId).toBe("sup_3");
-    expect(result.concession?.supplierId).toBe("sup_3");
-    expect(calls.every((c) => typeof c.system === "string")).toBe(true);
-    // No real provider: every call went through the fake responder.
-    expect(calls.length).toBeGreaterThanOrEqual(8);
+    expect(result.brandCounters).toHaveLength(3);
+    expect(result.brandCounters.map((o) => o.supplierId).sort()).toEqual(["sup_1", "sup_2", "sup_3"]);
+    expect(result.revisions).toHaveLength(3);
+    expect(result.revisions.map((o) => o.supplierId).sort()).toEqual(["sup_1", "sup_2", "sup_3"]);
+    // Each supplier's revised offer should improve or hold within concession limits.
+    for (const id of ["sup_1", "sup_2", "sup_3"] as const) {
+      const open = result.opening.find((o) => o.supplierId === id)!;
+      const rev = result.revisions.find((o) => o.supplierId === id)!;
+      expect(rev.leadTimeDays).toBeGreaterThanOrEqual(PERSONAS[id].concessions.minLeadTimeDays);
+      expect(rev.lines[0]!.unitPrice).toBeLessThanOrEqual(open.lines[0]!.unitPrice);
+    }
   });
 });

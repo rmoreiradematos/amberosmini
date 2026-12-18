@@ -2,6 +2,8 @@
 
 Short architecture decision records. Each one states the decision, why, what it costs, and what would make us revisit it.
 
+Narrative architecture (request paths, module map, scale): [ARCHITECTURE.md](./ARCHITECTURE.md). Database schemas and `.$type`/CHECK: [DATABASE.md](./DATABASE.md). Technology choices: [STACK.md](./STACK.md). Factory security layers and small-PR workflow: [factory/README.md](../factory/README.md).
+
 ## Shipped stages and ADRs
 
 Build order follows [PLAN.md](./PLAN.md#stages). The table ties each shipped stage to the ADRs that govern it.
@@ -68,19 +70,19 @@ Previews (ADR-011) migrate and seed from `main`, then apply the card's pending s
 
 **Cost.** A framework to learn and explain.
 
-## ADR-005 Deterministic scoring, model-written explanation
+## ADR-005 Deterministic scoring, persisted FinalRecommendation, grounded explanation
 
-**Decision.** The winner comes from a scoring function over landed cost, quality, lead time and payment-terms cash impact, with weights and hard constraints derived from the user's note (and shown back to them). The brand agent then explains the result using the numbers it is given.
+**Decision.** The winner comes from a deterministic multi-criteria scoring function over landed cost (using net post-discount baseline prices), quality, lead time, payment-terms cash impact and fulfilment, with weights and hard constraints derived from the user's guidance note. Hard constraints are never silently relaxed: when no single or split package satisfies them, the scorer returns `status: "no_feasible_award"` and PO conversion is blocked. When feasible, SKU quantities are allocated via a capacity-bounded largest-remainder method that conserves total demand exactly and never emits zero-quantity lines. The resulting `FinalRecommendation` (including `recommendationId`, version, supplier capacities, scores, awards, SKU allocations, currency, and explanation) is persisted on `negotiation.negotiations` and acts as the **single source of truth** across the Negotiation UI, Negotiations list, Chief of Staff (`explainWinner`), and Purchase Order conversion. The brand agent explains the persisted recommendation with a numeric anti-hallucination guard and a deterministic prose fallback.
 
-**Why.** Same inputs, same recommendation; a reviewer can trace why. The model adds the narrative, not the decision.
+**Why.** Recomputing the winner at PO conversion time (or showing "lowest price" in the UI while scoring multi-criteria in the workflow) caused UI/agent/PO divergence and risked dropping mid-negotiation capacity limits such as the 60% Supplier 2 curveball. Persisting one versioned `FinalRecommendation` guarantees that what the buyer approved is byte-for-byte what gets committed to Purchase Orders.
 
 ## ADR-006 Converting to a PO is an idempotent command with post-commit events
 
-**Decision.** `POST /negotiations/:id/purchase-orders` requires an `Idempotency-Key`. In one transaction it locks the negotiation, snapshots the agreed terms into PO rows (one PO per awarded supplier), marks the negotiation `converted` and writes an outbox row. An Inngest function consumes the event to notify the supplier and schedule payment milestones.
+**Decision.** `POST /negotiations/:id/purchase-orders` requires an `Idempotency-Key` and accepts the approved `recommendationId` / `recommendationVersion`. In one transaction it locks the negotiation row (`SELECT ... FOR UPDATE`), verifies the persisted `FinalRecommendation` is feasible, current (returning `409 Conflict` if stale), and satisfies quantity conservation and capacity ceilings, snapshots the exact awarded terms and currency into PO rows (one PO per awarded supplier), marks the negotiation `converted`, and writes a transactional outbox row (`po_outbox`). An Inngest function (`onPoCreated`) consumes `po/created` idempotently via `purchasing.po_processed_events` so retries never duplicate downstream effects.
 
-**Why.** A double click, a retry or two tabs must not create two POs. Downstream effects must not fire if the transaction rolls back, and must not be lost if the process dies after commit.
+**Why.** A double click, a retry, stale UI state, or two concurrent tabs must never create duplicate or commercials-divergent POs. Downstream effects must not fire if the transaction rolls back, must not be lost if the process dies after commit, and must be safe to redeliver.
 
-**Cost.** An outbox table and a relay, which is more than calling `inngest.send` after commit.
+**Cost.** An outbox table, a processed-events table, and a versioned recommendation snapshot, which is more structure than calling `inngest.send` directly after commit.
 
 ## ADR-007 Model is configuration; tests run on a fake model
 

@@ -1,0 +1,4 @@
+ALTER TABLE "quotes"."quotation_issues" DROP CONSTRAINT "quotation_issues_kind";--> statement-breakpoint
+ALTER TABLE "quotes"."quotation_tiers" ADD COLUMN "missing_qty" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "quotes"."quotations" ADD COLUMN "acknowledged_issues" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "quotes"."quotation_issues" ADD CONSTRAINT "quotation_issues_kind" CHECK ("quotes"."quotation_issues"."kind" in ('model-mapped-column', 'unplaced-column', 'missing-column', 'missing-quantity', 'no-price', 'conflicting-tier', 'currency-assumed', 'conflicting-currency', 'invalid-discount', 'duplicate-canonical-sku', 'ambiguous-number', 'ambiguous-price-header', 'no-table', 'swapped-columns', 'total-mismatch', 'formula-no-cached-result', 'discount-already-included', 'multi-table-sheet'));

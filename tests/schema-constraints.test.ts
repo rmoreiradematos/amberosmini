@@ -3,9 +3,6 @@ import { initDb, db } from "../server/db/client";
 import { setSendEvent } from "../server/inngest/client";
 import * as suppliersMod from "../server/modules/suppliers";
 import {
-  chatFiles,
-  chatMessages,
-  chatThreads,
   negotiationMessages,
   negotiations,
   poOutbox,
@@ -34,17 +31,15 @@ async function expectDbReject(fn: () => PromiseLike<unknown>) {
 }
 
 describe("database enforces closed value sets", () => {
-  test("rejects an invalid message role", async () => {
-    await db().insert(chatThreads).values({ id: "thr_role", title: "role check" });
+  test("rejects an invalid negotiation status", async () => {
     await expectDbReject(() =>
       db()
-        .insert(chatMessages)
+        .insert(negotiations)
         .values({
-          id: "msg_bad_role",
-          threadId: "thr_role",
-          seq: 0,
-          role: "system" as "user",
-          content: "nope",
+          id: "neg_bad_status",
+          status: "archived" as "pending",
+          guidanceNote: "",
+          baseline: [],
         }),
     );
   });
@@ -87,20 +82,6 @@ describe("database enforces numeric ranges", () => {
 });
 
 describe("database enforces foreign keys within a module", () => {
-  test("rejects a message with an unknown thread_id", async () => {
-    await expectDbReject(() =>
-      db()
-        .insert(chatMessages)
-        .values({
-          id: "msg_orphan",
-          threadId: "thr_missing",
-          seq: 0,
-          role: "user",
-          content: "orphan",
-        }),
-    );
-  });
-
   test("rejects a quotation line with an unknown quotation_id", async () => {
     await expectDbReject(() =>
       db()
@@ -158,14 +139,6 @@ describe("database enforces foreign keys within a module", () => {
 
 describe("database accepts valid constrained rows", () => {
   test("parent and child inserts succeed when values and FKs are valid", async () => {
-    await db().insert(chatThreads).values({ id: "thr_ok", title: "ok" });
-    await db()
-      .insert(chatMessages)
-      .values({ id: "msg_ok", threadId: "thr_ok", seq: 0, role: "user", content: "hi" });
-    await db()
-      .insert(chatFiles)
-      .values({ id: "file_ok", threadId: "thr_ok", name: "a.csv", kind: "csv", content: "a,b\n1,2" });
-
     await db().insert(quotations).values({ id: "q_ok", fileName: "q.xlsx", currency: "USD" });
     await db()
       .insert(quotationLines)

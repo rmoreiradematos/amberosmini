@@ -7,37 +7,25 @@ import { join } from "node:path";
 import { env } from "../server/env";
 import { formatEvalTable, resolveEvalModels, runPromptEvals, writeEvalResults } from "../server/eval";
 import { initDb } from "../server/db/client";
-import { navigate } from "../server/modules/assistant";
-import { loadCatalogCsv, readCatalogFixture } from "../server/modules/catalog/load";
 import * as suppliers from "../server/modules/suppliers";
 
 const outDir = join(import.meta.dir, "..", "eval-results");
 
 async function main() {
-  // Catalog/suppliers for ⌘K name loading; PGlite is enough for the harness.
   await initDb(process.env.DATABASE_URL?.startsWith("postgres") ? process.env.DATABASE_URL : "pglite://memory");
   await suppliers.seed();
-  try {
-    await loadCatalogCsv(await readCatalogFixture());
-  } catch {
-    // Catalog fixture may be missing locally; ⌘K still works on pages.
-  }
-  navigate.resetNames();
 
   const models = resolveEvalModels({
     evalModel: process.env.EVAL_MODEL,
     envModels: {
       MODEL_PARSER: env.MODEL_PARSER,
-      MODEL_ASSISTANT: env.MODEL_ASSISTANT,
       MODEL_BRAND: env.MODEL_BRAND,
       MODEL_SUPPLIER: env.MODEL_SUPPLIER,
     },
   });
 
   console.log("Prompt evals");
-  console.log(
-    `  models: parser=${models.parser} assistant=${models.assistant} brand=${models.brand} supplier=${models.supplier}`,
-  );
+  console.log(`  models: parser=${models.parser} brand=${models.brand} supplier=${models.supplier}`);
   if (process.env.EVAL_MODEL) console.log(`  EVAL_MODEL override: ${process.env.EVAL_MODEL}`);
 
   mkdirSync(outDir, { recursive: true });

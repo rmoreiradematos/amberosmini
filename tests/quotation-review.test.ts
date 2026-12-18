@@ -90,6 +90,18 @@ describe("quotation review", () => {
       expect(body.lines.find((l) => l.id === line.id)?.excluded).toBe(true);
     }
 
+    // quotation_3 also has a blocking conflicting-tier issue across sheets that must be acknowledged before start.
+    const stillBlocked = await getQuotation(q.id);
+    expect(stillBlocked.readyToNegotiate).toBe(false);
+    expect(stillBlocked.blockingIssues.some((i) => i.kind === "conflicting-tier")).toBe(true);
+
+    const ack = await createApp().request(`/api/quotations/${q.id}/issues/acknowledge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "conflicting-tier" }),
+    });
+    expect(ack.status).toBe(200);
+
     const ready = await getQuotation(q.id);
     expect(ready.readyToNegotiate).toBe(true);
     expect(ready.quantityAsk.kind).toBe("per-line");
@@ -174,5 +186,73 @@ describe("quotation review", () => {
     const exact = q.lines.find((l) => l.match.status === "exact")!;
     const res = await createApp().request(`/api/quotations/${q.id}/lines/${exact.id}/exclude`, { method: "POST" });
     expect(res.status).toBe(400);
+  });
+
+  test("quotation_3 baseline uses net discounted unit price (42.75 for OPP017-LGR-28-28) and persists guidanceNote atomically on start", async () => {
+    const q = await postQuotation(3);
+    const app = createApp();
+
+    // Resolve all ambiguous lines and exclude unmatched lines.
+    for (const line of q.lines) {
+      if (line.match.status === "ambiguous") {
+        const chosen = line.match.candidates[0]!;
+        const r = await app.request(`/api/quotations/${q.id}/lines/${line.id}/resolve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sku: chosen }),
+        });
+        expect(r.status).toBe(200);
+      } else if (line.match.status === "unmatched") {
+        const r = await app.request(`/api/quotations/${q.id}/lines/${line.id}/exclude`, { method: "POST" });
+        expect(r.status).toBe(200);
+      }
+    }
+
+    // Acknowledge the blocking conflicting-tier issue on quotation_3 before starting negotiation.
+    const ackRes = await app.request(`/api/quotations/${q.id}/issues/acknowledge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "conflicting-tier" }),
+    });
+    expect(ackRes.status).toBe(200);
+
+    // Confirm lower-bound per-line quantity tier (1,000 units for OPP017-LGR-28-28).
+    const qtyRes = await app.request(`/api/quotations/${q.id}/quantity`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "per-line",
+        bound: "lower",
+        source: "option",
+        confirm: true,
+        reading: "Confirmed lower-bound quantities per line.",
+      }),
+    });
+    expect(qtyRes.status).toBe(200);
+
+    // Send guidanceNote directly in start-negotiation body (eliminates onBlur race condition).
+    const guidance = "Prioritize quality and lead time over cost, with a maximum delivery deadline of 30 days.";
+    const start = await app.request(`/api/quotations/${q.id}/start-negotiation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ guidanceNote: guidance }),
+    });
+    expect(start.status).toBe(202);
+    const { negotiationId } = (await start.json()) as { negotiationId: string };
+    const negRes = await app.request(`/api/negotiations/${negotiationId}`);
+    const detail = (await negRes.json()) as {
+      guidanceNote: string;
+      currency: string;
+      baseline: Array<{ sku: string; quantity: number; unitPrice: number; listUnitPrice?: number; discountPct?: number }>;
+    };
+    expect(detail.guidanceNote).toBe(guidance);
+    expect(detail.currency).toBe("USD");
+
+    const opp = detail.baseline.find((l) => l.sku === "OPP017-LGR-28-28");
+    expect(opp).toBeDefined();
+    expect(opp!.quantity).toBe(1000);
+    expect(opp!.listUnitPrice).toBe(45);
+    expect(opp!.discountPct).toBe(5);
+    expect(opp!.unitPrice).toBe(42.75);
   });
 });

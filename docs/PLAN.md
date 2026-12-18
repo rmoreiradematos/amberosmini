@@ -1,6 +1,6 @@
 # Plan: quotation → negotiation → purchase order
 
-Working plan for the Amber coding challenge. It records what we build, in what order, and why. Decisions with real trade-offs live in [DECISIONS.md](./DECISIONS.md).
+Working plan for the Amber coding challenge. It records what we build, in what order, and why. Decisions with real trade-offs live in [DECISIONS.md](./DECISIONS.md). System design, database and stack justifications: [ARCHITECTURE.md](./ARCHITECTURE.md), [DATABASE.md](./DATABASE.md), [STACK.md](./STACK.md).
 
 ## What the data told us (before writing code)
 
@@ -23,8 +23,8 @@ A modular monolith on Amber's stack. Each module owns its tables and exposes a s
 
 ```
 web (Vite + React + TanStack Router/Query)
-  │  HTTP (Hono RPC types)
-api (Bun + Hono)
+  │  HTTP JSON (/api → Vite proxy → Bun)
+server (Bun + Hono)          ← was labeled "api" in early drafts; package path is server/
   ├── catalog       products, brand-scoped SKU matcher
   ├── suppliers     the three suppliers: quality, price position, lead time, payment terms
   ├── assistant     Chief of Staff (threads, read-only tools, CSV/PDF) and ⌘K navigation
@@ -33,6 +33,8 @@ api (Bun + Hono)
   └── purchasing    convert negotiation → PO (idempotent commit), PO list, downstream events
 Postgres (Drizzle schemas + migrations)    Inngest (self-hosted dev server)
 ```
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for request-path diagrams and scale notes; [DATABASE.md](./DATABASE.md) for schemas; [STACK.md](./STACK.md) for technology choices.
 
 The golden loop, borrowed from Amber's own platform contract:
 
@@ -63,7 +65,7 @@ The golden loop, borrowed from Amber's own platform contract:
 | 4 | Negotiation | Supplier personas, brand agent, Inngest workflow, live transcript in the UI | 4 h |
 | 5 | Curveball and decision | Re-evaluation without restart; scoring; explanation | 2 h |
 | 6 | Purchase orders | Idempotent conversion, split awards, PO list, post-commit events | 2 h |
-| 7 | Finish | E2E test, README, DECISIONS, 10-minute video | 2 h |
+| 7 | Finish | E2E test, README, DECISIONS, architecture/docs sync to Notion | 2 h |
 
 Each later stage also gives the Chief of Staff read-only tools over its data ("why did Supplier 3 win?", "POs issued this week") and ⌘K destinations for its records.
 

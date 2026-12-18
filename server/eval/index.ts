@@ -4,8 +4,6 @@
  */
 export {
   gradeParserMappings,
-  gradeCosPlan,
-  gradeCmdkIndex,
   gradeSupplierOffer,
   gradeBrandCounter,
   gradeExplanationNumbers,

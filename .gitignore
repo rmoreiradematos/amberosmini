@@ -1,8 +1,9 @@
 # Dependencies
-node_modules
+node_modules/
 
 # Build output and tool caches
 dist/
+web/dist/
 build/
 .vite/
 .cache/
@@ -15,9 +16,14 @@ coverage/
 .env.*
 !.env.example
 
+# Internal development tooling (preserved locally, excluded from submission)
+/factory/
+/.factory/
+/_to_delete/
+/scripts/rehearsal/
+/artifacts/
+
 # Local runtime data
-# Factory state: AmberCop incidents, preview registry and logs
-.factory/
 .inngest/
 *.log
 logs/
@@ -38,6 +44,3 @@ Thumbs.db
 # Challenge data: provided separately, never committed
 fixtures/catalog/products.csv
 fixtures/quotations/quotation_*.xlsx
-
-# Files set aside for deletion
-_to_delete/

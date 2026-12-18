@@ -1,8 +1,9 @@
 import { asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { sendEvent } from "../../inngest/client";
-import type { BaselineLine, Offer } from "./offer";
+import { offerTotalMoney, type BaselineLine, type Offer } from "./offer";
 import type { SupplierId } from "./personas";
+import type { FinalRecommendation } from "./recommendation";
 import { negotiationMessages, negotiationOffers, negotiations, type NegotiationStatus, type Speaker } from "./schema";
 
 const id = () => crypto.randomUUID();
@@ -11,10 +12,16 @@ export type NegotiationSummary = {
   id: string;
   status: NegotiationStatus;
   guidanceNote: string;
+  currency: string;
   quotationId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Lowest total among latest supplier offers (price-only indicator while running). */
   bestOffer: BestOffer | null;
+  /** Persisted multi-criteria recommendation (single source of truth once completed). */
+  finalRecommendation: FinalRecommendation | null;
+  recommendationVersion: number;
+  supplierCapacities: Record<string, number>;
 };
 
 export type TranscriptEntry = {
@@ -57,22 +64,46 @@ export type NegotiationDetail = NegotiationSummary & {
 /** Matches the workflow's post-round-1 wait window (ADR-003). */
 export function computeAwaitingCapacityChange(opts: {
   status: NegotiationStatus;
-  offers: Array<{ round: number; speaker: "brand" | "supplier" }>;
+  offers: Array<{ round: number; speaker: "brand" | "supplier"; supplierId?: string }>;
   messages: Array<{ speaker: Speaker; body: string }>;
 }): boolean {
   if (opts.status !== "running") return false;
-  const round1BrandDone = opts.offers.some((o) => o.round === 1 && o.speaker === "brand");
-  if (!round1BrandDone) return false;
+  const round1Suppliers = new Set(
+    opts.offers.filter((o) => o.round === 1 && o.speaker === "supplier" && o.supplierId).map((o) => o.supplierId!),
+  );
+  const round1BrandTargets = new Set(
+    opts.offers.filter((o) => o.round === 1 && o.speaker === "brand" && o.supplierId).map((o) => o.supplierId!),
+  );
+  const hasBrandCounter = opts.offers.some((o) => o.round === 1 && o.speaker === "brand");
+  if (!hasBrandCounter) return false;
+  // When all 3 suppliers opened in bilateral mode, wait until all 3 received their round-1 brand counter.
+  // Keep compatibility when tests inject a single brand counter without supplierId metadata.
+  if (round1Suppliers.size >= 3 && round1BrandTargets.size > 0 && round1BrandTargets.size < round1Suppliers.size) {
+    return false;
+  }
   if (opts.offers.some((o) => o.round >= 2)) return false;
-  if (opts.messages.some((m) => m.speaker === "system" && /curveball/i.test(m.body))) return false;
+  if (
+    opts.messages.some(
+      (m) =>
+        m.speaker === "system" &&
+        (/curveball/i.test(m.body) ||
+          /continuing (?:directly )?to round 2 without/i.test(m.body) ||
+          /capacity decision recorded/i.test(m.body)),
+    )
+  ) {
+    return false;
+  }
   return true;
 }
 
 export function offerTotal(offer: Offer): number {
-  return offer.lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
+  return offerTotalMoney(offer);
 }
 
-/** Lowest total among the latest supplier offer per supplier. */
+/**
+ * Lowest total among the latest supplier offer per supplier.
+ * Price-only indicator while a negotiation is running; never the final multi-criteria winner.
+ */
 export function computeBestOffer(
   rows: Array<{ supplierId: string; speaker: "brand" | "supplier"; offer: Offer; seq: number }>,
 ): BestOffer | null {
@@ -110,17 +141,23 @@ export async function create(opts: {
   baseline: BaselineLine[];
   guidanceNote?: string;
   quotationId?: string | null;
+  currency?: string;
   /** When false, only persist — the caller runs the workflow (tests). Default true. */
   emit?: boolean;
 }): Promise<NegotiationSummary> {
   if (!opts.baseline.length) throw new Error("baseline must include at least one line");
   const negotiationId = id();
   const now = new Date();
+  const currency = (opts.currency ?? "USD").trim().toUpperCase() || "USD";
   await db().insert(negotiations).values({
     id: negotiationId,
     status: "pending",
     guidanceNote: opts.guidanceNote?.trim() ?? "",
     baseline: opts.baseline,
+    currency,
+    supplierCapacities: { sup_1: 100, sup_2: 100, sup_3: 100 },
+    finalRecommendation: null,
+    recommendationVersion: 0,
     quotationId: opts.quotationId ?? null,
     createdAt: now,
     updatedAt: now,
@@ -151,6 +188,60 @@ export async function setStatus(negotiationId: string, status: NegotiationStatus
     .where(eq(negotiations.id, negotiationId));
 }
 
+/** Persists a supplier capacity update (e.g. Supplier 2 → 60%) on the negotiation row. */
+export async function updateSupplierCapacity(
+  negotiationId: string,
+  supplierId: SupplierId,
+  fulfilmentPct: number,
+): Promise<Record<string, number>> {
+  const row = await load(negotiationId);
+  if (!row) throw new Error(`negotiation ${negotiationId} not found`);
+  const clamped = Math.min(100, Math.max(0, Number(fulfilmentPct)));
+  const next: Record<string, number> = {
+    sup_1: 100,
+    sup_2: 100,
+    sup_3: 100,
+    ...(row.supplierCapacities ?? {}),
+    [supplierId]: clamped,
+  };
+  await db()
+    .update(negotiations)
+    .set({ supplierCapacities: next, updatedAt: new Date() })
+    .where(eq(negotiations.id, negotiationId));
+  return next;
+}
+
+/** Persists the authoritative FinalRecommendation and bumps recommendationVersion. */
+export async function saveFinalRecommendation(
+  negotiationId: string,
+  recommendation: FinalRecommendation,
+): Promise<FinalRecommendation> {
+  const row = await load(negotiationId);
+  if (!row) throw new Error(`negotiation ${negotiationId} not found`);
+  const nextVersion = Math.max(recommendation.version, (row.recommendationVersion ?? 0) + 1);
+  const stamped: FinalRecommendation = { ...recommendation, version: nextVersion };
+  await db()
+    .update(negotiations)
+    .set({
+      finalRecommendation: stamped,
+      recommendationVersion: nextVersion,
+      updatedAt: new Date(),
+    })
+    .where(eq(negotiations.id, negotiationId));
+  return stamped;
+}
+
+export type LockedNegotiation = {
+  id: string;
+  status: NegotiationStatus;
+  guidanceNote: string;
+  baseline: BaselineLine[];
+  currency: string;
+  supplierCapacities: Record<string, number>;
+  finalRecommendation: FinalRecommendation | null;
+  recommendationVersion: number;
+};
+
 /**
  * Locks the negotiation row inside an open transaction for PO conversion
  * (ADR-006). Returns null when the id is missing.
@@ -158,16 +249,23 @@ export async function setStatus(negotiationId: string, status: NegotiationStatus
 export async function lockRow(
   negotiationId: string,
   tx: Pick<ReturnType<typeof db>, "execute">,
-): Promise<{ id: string; status: NegotiationStatus; guidanceNote: string } | null> {
+): Promise<LockedNegotiation | null> {
   const result = await tx.execute(sql`
-    select id, status, guidance_note as "guidanceNote"
+    select
+      id,
+      status,
+      guidance_note as "guidanceNote",
+      baseline,
+      currency,
+      supplier_capacities as "supplierCapacities",
+      final_recommendation as "finalRecommendation",
+      recommendation_version as "recommendationVersion"
     from negotiation.negotiations
     where id = ${negotiationId}
     for update
   `);
   // PGlite returns `{ rows }`; postgres-js (drizzle) returns the row array itself.
-  type Locked = { id: string; status: NegotiationStatus; guidanceNote: string };
-  const rows = (Array.isArray(result) ? result : (result as { rows: Locked[] }).rows) as Locked[];
+  const rows = (Array.isArray(result) ? result : (result as { rows: LockedNegotiation[] }).rows) as LockedNegotiation[];
   return rows[0] ?? null;
 }
 
@@ -217,29 +315,167 @@ export async function listOfferRows(
 }
 
 /**
- * Emits `negotiation/capacity-changed` so a running workflow can re-evaluate
- * without restarting (ADR-003). The UI and HTTP route both go through this.
+ * Validates under a row lock that a negotiation is currently awaiting the post-Round-1
+ * capacity decision, preventing invalid state transitions, stale/duplicate submissions,
+ * and post-completion capacity drift.
+ */
+async function assertAwaitingCapacityDecisionLocked(
+  negotiationId: string,
+  tx: Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0],
+): Promise<LockedNegotiation> {
+  const locked = await lockRow(negotiationId, tx);
+  if (!locked) {
+    throw Object.assign(new Error("negotiation not found"), { status: 404 });
+  }
+  if (locked.status === "pending") {
+    throw Object.assign(
+      new Error("Negotiation has not completed Round 1 yet. Wait for Round 1 offers and counters before reporting a capacity change."),
+      { status: 409 },
+    );
+  }
+  if (locked.status === "completed") {
+    throw Object.assign(
+      new Error("Negotiation is already completed with a final recommendation. Capacity cannot be altered without recomputing a new negotiation."),
+      { status: 409 },
+    );
+  }
+  if (locked.status === "converted") {
+    throw Object.assign(
+      new Error("Negotiation has already been converted into Purchase Orders. Capacity changes are no longer permitted."),
+      { status: 409 },
+    );
+  }
+  if (locked.status === "failed") {
+    throw Object.assign(
+      new Error("Negotiation failed and cannot accept capacity changes."),
+      { status: 409 },
+    );
+  }
+
+  const offers = await tx
+    .select({
+      round: negotiationOffers.round,
+      speaker: negotiationOffers.speaker,
+      supplierId: negotiationOffers.supplierId,
+    })
+    .from(negotiationOffers)
+    .where(eq(negotiationOffers.negotiationId, negotiationId));
+
+  const messages = await tx
+    .select({
+      speaker: negotiationMessages.speaker,
+      body: negotiationMessages.body,
+    })
+    .from(negotiationMessages)
+    .where(eq(negotiationMessages.negotiationId, negotiationId));
+
+  if (!computeAwaitingCapacityChange({ status: locked.status, offers, messages })) {
+    throw Object.assign(
+      new Error("Negotiation is not currently awaiting a post-Round 1 capacity decision (duplicate or stale event)."),
+      { status: 409 },
+    );
+  }
+
+  return locked;
+}
+
+/**
+ * Emits `negotiation/capacity-changed` so a running workflow at the post-Round-1
+ * checkpoint re-evaluates without restarting (ADR-003). Enforces strict backend
+ * state-transition validation under a row lock.
  */
 export async function reportCapacityChange(opts: {
   negotiationId: string;
   supplierId: SupplierId;
   fulfilmentPct: number;
 }): Promise<{ ok: true; negotiationId: string }> {
-  const row = await load(opts.negotiationId);
-  if (!row) {
-    const err = new Error("negotiation not found") as Error & { status?: number };
-    err.status = 404;
-    throw err;
-  }
+  const clamped = Math.min(100, Math.max(0, Number(opts.fulfilmentPct)));
+
+  await db().transaction(async (tx) => {
+    const locked = await assertAwaitingCapacityDecisionLocked(opts.negotiationId, tx);
+    const next: Record<string, number> = {
+      sup_1: 100,
+      sup_2: 100,
+      sup_3: 100,
+      ...(locked.supplierCapacities ?? {}),
+      [opts.supplierId]: clamped,
+    };
+    const now = new Date();
+    await tx
+      .update(negotiations)
+      .set({ supplierCapacities: next, updatedAt: now })
+      .where(eq(negotiations.id, opts.negotiationId));
+
+    const [msgMax] = await tx
+      .select({ m: sql<number>`coalesce(max(${negotiationMessages.seq}), 0)` })
+      .from(negotiationMessages)
+      .where(eq(negotiationMessages.negotiationId, opts.negotiationId));
+    const [offMax] = await tx
+      .select({ o: sql<number>`coalesce(max(${negotiationOffers.seq}), 0)` })
+      .from(negotiationOffers)
+      .where(eq(negotiationOffers.negotiationId, opts.negotiationId));
+    const seq = Math.max(Number(msgMax?.m ?? 0), Number(offMax?.o ?? 0)) + 1;
+
+    await tx.insert(negotiationMessages).values({
+      id: id(),
+      negotiationId: opts.negotiationId,
+      supplierId: opts.supplierId,
+      speaker: "system",
+      body: `Capacity decision recorded: ${opts.supplierId} limited to ${clamped}%. Resuming Round 2 re-evaluation.`,
+      seq,
+    });
+  });
+
   await sendEvent({
     name: "negotiation/capacity-changed",
     data: {
       negotiationId: opts.negotiationId,
+      action: "capacity-change",
       supplierId: opts.supplierId,
-      fulfilmentPct: opts.fulfilmentPct,
+      fulfilmentPct: clamped,
     },
   });
   return { ok: true, negotiationId: opts.negotiationId };
+}
+
+/**
+ * Resumes a running negotiation at the post-Round-1 checkpoint immediately
+ * without applying any capacity change (so buyers don't wait for the 10m timeout).
+ */
+export async function continueWithoutCapacityChange(
+  negotiationId: string,
+): Promise<{ ok: true; negotiationId: string }> {
+  await db().transaction(async (tx) => {
+    await assertAwaitingCapacityDecisionLocked(negotiationId, tx);
+    const [msgMax] = await tx
+      .select({ m: sql<number>`coalesce(max(${negotiationMessages.seq}), 0)` })
+      .from(negotiationMessages)
+      .where(eq(negotiationMessages.negotiationId, negotiationId));
+    const [offMax] = await tx
+      .select({ o: sql<number>`coalesce(max(${negotiationOffers.seq}), 0)` })
+      .from(negotiationOffers)
+      .where(eq(negotiationOffers.negotiationId, negotiationId));
+    const seq = Math.max(Number(msgMax?.m ?? 0), Number(offMax?.o ?? 0)) + 1;
+
+    await tx.insert(negotiationMessages).values({
+      id: id(),
+      negotiationId,
+      supplierId: null,
+      speaker: "system",
+      body: "Capacity decision recorded: continuing to Round 2 without capacity changes.",
+      seq,
+    });
+    await tx.update(negotiations).set({ updatedAt: new Date() }).where(eq(negotiations.id, negotiationId));
+  });
+
+  await sendEvent({
+    name: "negotiation/capacity-changed",
+    data: {
+      negotiationId,
+      action: "continue",
+    },
+  });
+  return { ok: true, negotiationId };
 }
 
 export async function load(negotiationId: string) {
@@ -310,10 +546,14 @@ async function summary(negotiationId: string): Promise<NegotiationSummary | null
     id: row.id,
     status: row.status,
     guidanceNote: row.guidanceNote,
+    currency: row.currency ?? "USD",
     quotationId: row.quotationId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     bestOffer: computeBestOffer(offerRows),
+    finalRecommendation: row.finalRecommendation ?? null,
+    recommendationVersion: row.recommendationVersion ?? 0,
+    supplierCapacities: row.supplierCapacities ?? { sup_1: 100, sup_2: 100, sup_3: 100 },
   };
 }
 
@@ -376,11 +616,15 @@ export async function get(negotiationId: string): Promise<NegotiationDetail | nu
     id: row.id,
     status: row.status,
     guidanceNote: row.guidanceNote,
+    currency: row.currency ?? "USD",
     quotationId: row.quotationId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     baseline: row.baseline,
     bestOffer: computeBestOffer(offerRows),
+    finalRecommendation: row.finalRecommendation ?? null,
+    recommendationVersion: row.recommendationVersion ?? 0,
+    supplierCapacities: row.supplierCapacities ?? { sup_1: 100, sup_2: 100, sup_3: 100 },
     messages: messageEntries,
     offers,
     transcriptBySupplier,

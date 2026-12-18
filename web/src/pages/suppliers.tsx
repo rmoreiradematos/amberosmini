@@ -8,7 +8,7 @@ const PRICE: Record<string, string> = { cheapest: "Cheapest", mid: "Mid-range", 
 export function SuppliersPage() {
   const { data = [] } = useApi<Supplier[]>("/suppliers");
   return (
-    <Page title="Partners">
+    <Page title="Suppliers">
       <p className="mb-4 max-w-[720px] text-[13px] text-muted">Amber calls suppliers Partners. Partner 1 sent the quotation you upload; Partners 2 and 3 are simulated by agents during the negotiation. These are their starting positions; a negotiation can move price, lead time and terms.</p>
       <Table head={["Partner", "Role", "Quality", "Price", "Lead time", "Payment terms"]}>
         {data.map((s) => (

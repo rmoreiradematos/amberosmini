@@ -1,16 +1,18 @@
 import {
   appendMessage,
   appendOffer,
+  buildFinalRecommendation,
   explainRecommendation,
   get,
   getPersona,
+  latestSupplierOffers,
   load,
-  recommend,
   runBrandTurn,
   runSupplierTurn,
+  saveFinalRecommendation,
   setStatus,
+  updateSupplierCapacity,
   type Offer,
-  type ScoreCandidate,
   type SupplierId,
 } from "../modules/negotiation";
 import { traceInngest } from "../platform/log";
@@ -20,204 +22,355 @@ const SUPPLIERS: SupplierId[] = ["sup_1", "sup_2", "sup_3"];
 
 function asSupplierId(id: string): SupplierId {
   if (id === "sup_1" || id === "sup_2" || id === "sup_3") return id;
-  throw new Error(`unknown supplierId from brand turn: ${id}`);
+  throw new Error(`unknown supplierId: ${id}`);
 }
 
 type CapacityChangeData = {
   negotiationId?: string;
+  action?: "capacity-change" | "continue";
   supplierId?: string;
   fulfilmentPct?: number;
 };
 
 /**
- * Durable negotiation (ADR-003): one Inngest function per negotiation id;
- * every agent turn is its own `step.run` so retries resume from the last turn.
- * Persist steps are separate from agent steps so a crash after the DB write
- * cannot re-run the agent and duplicate offers on retry.
- * After round 1 the workflow waits for a capacity-change curveball; completed
- * steps stay memoised so re-evaluation continues from the current state.
+ * Durable bilateral negotiation (ADR-003):
+ * - Round 1: all 3 suppliers submit opening offers → Brand Agent counters each
+ *   supplier bilaterally using all offers, quality ratings, and buyer guidance.
+ * - Curveball window: `step.waitForEvent("wait-capacity-change")` preserves all
+ *   completed Round 1 steps without restarting.
+ * - Round 2: if a capacity curveball occurred, Brand Agent re-evaluates strategy
+ *   and adapts bilateral asks; all 3 suppliers submit revised offers respecting
+ *   concession limits and updated capacities.
+ * - Finalization: deterministic scoring + conservative SKU allocation + grounded
+ *   Brand Agent explanation (with deterministic fallback) are persisted as the
+ *   single source of truth (`FinalRecommendation`).
  */
+async function markNegotiationFailed(negotiationId: string, reason: string): Promise<void> {
+  if (!negotiationId) return;
+  await setStatus(negotiationId, "failed");
+  await appendMessage({
+    negotiationId,
+    speaker: "system",
+    body: `Negotiation failed: ${reason}`,
+  });
+}
+
+async function runOrMarkFailed<T>(negotiationId: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await markNegotiationFailed(negotiationId, message);
+    throw err;
+  }
+}
+
 export const runNegotiation = inngest.createFunction(
   {
     id: "negotiation-run",
     triggers: [{ event: "negotiation/started" }],
     concurrency: { key: "event.data.negotiationId", limit: 1 },
+    onFailure: async ({ event, error }) => {
+      const originalData = (event.data as { event?: { data?: { negotiationId?: string } } }).event?.data;
+      const negotiationId = String(originalData?.negotiationId ?? "");
+      if (negotiationId) {
+        await markNegotiationFailed(negotiationId, error.message);
+      }
+    },
   },
   async ({ event, step }) =>
     traceInngest("negotiation-run", event.name, async () => {
-    const negotiationId = String((event.data as { negotiationId?: string }).negotiationId ?? "");
-    if (!negotiationId) throw new Error("negotiation/started requires data.negotiationId");
+      const negotiationId = String((event.data as { negotiationId?: string }).negotiationId ?? "");
+      if (!negotiationId) throw new Error("negotiation/started requires data.negotiationId");
 
-    const loaded = await step.run("load-negotiation", async () => {
-      const row = await load(negotiationId);
-      if (!row) throw new Error(`negotiation ${negotiationId} not found`);
-      await setStatus(negotiationId, "running");
-      await appendMessage({
-        negotiationId,
-        speaker: "system",
-        body: "Negotiation started. Opening offers from each supplier.",
-      });
-      return { baseline: row.baseline, guidanceNote: row.guidanceNote };
-    });
-
-    const openings: Offer[] = [];
-    for (const supplierId of SUPPLIERS) {
-      const offer = await step.run(`round-1-supplier-${supplierId}-agent`, async () =>
-        runSupplierTurn({
-          supplierId,
-          baseline: loaded.baseline,
-          prompt: "Submit your opening offer for these lines.",
-        }),
-      );
-      await step.run(`round-1-supplier-${supplierId}-persist`, async () => {
-        await appendOffer({
-          negotiationId,
-          supplierId,
-          speaker: "supplier",
-          round: 1,
-          offer,
-          message: offer.message ?? `${supplierId} opening offer`,
+      const loaded = await step.run("load-negotiation", async () => {
+          const row = await load(negotiationId);
+          if (!row) throw new Error(`negotiation ${negotiationId} not found`);
+          await setStatus(negotiationId, "running");
+          await appendMessage({
+            negotiationId,
+            speaker: "system",
+            body: "Negotiation started. Requesting opening offers from all three suppliers.",
+          });
+          return {
+            baseline: row.baseline,
+            guidanceNote: row.guidanceNote,
+            currency: row.currency ?? "USD",
+            supplierCapacities: row.supplierCapacities ?? { sup_1: 100, sup_2: 100, sup_3: 100 },
+          };
         });
-      });
-      openings.push(offer);
-    }
 
-    const preferFast = [...openings].sort((a, b) => a.leadTimeDays - b.leadTimeDays)[0];
-    if (!preferFast) {
-      await step.run("mark-failed", async () => {
-        await setStatus(negotiationId, "failed");
-        await appendMessage({ negotiationId, speaker: "system", body: "No opening offers received." });
-      });
-      return { ok: false, negotiationId, status: "failed" as const };
-    }
-
-    const brandCounter = await step.run("round-1-brand-counter-agent", async () =>
-      runBrandTurn({
-        baseline: loaded.baseline,
-        guidanceNote: loaded.guidanceNote,
-        supplierOffer: preferFast,
-        prompt: "Counter the supplier that best fits the guidance. Honour the guidance note.",
-      }),
-    );
-    const counterSupplierId = asSupplierId(brandCounter.supplierId);
-    await step.run("round-1-brand-counter-persist", async () => {
-      await appendOffer({
-        negotiationId,
-        supplierId: counterSupplierId,
-        speaker: "brand",
-        round: 1,
-        offer: brandCounter,
-        message: brandCounter.message ?? `Brand counter to ${counterSupplierId}`,
-      });
-    });
-
-    // Curveball window: UI/API can emit capacity-changed; timeout continues without it.
-    // Filter on the *incoming* event vs this run's async data — embedding
-    // negotiationId as a string literal only compares the run to itself and
-    // lets every capacity-changed wake every waiter (cross-talk).
-    const capacityEvent = await step.waitForEvent("wait-capacity-change", {
-      event: "negotiation/capacity-changed",
-      timeout: "10m",
-      if: "event.data.negotiationId == async.data.negotiationId",
-    });
-
-    if (capacityEvent) {
-      const data = (capacityEvent.data ?? {}) as CapacityChangeData;
-      const constrainedId = asSupplierId(String(data.supplierId ?? ""));
-      const fulfilmentPct = Math.min(100, Math.max(0, Number(data.fulfilmentPct ?? 0)));
-      const persona = getPersona(constrainedId);
-
-      await step.run("record-capacity-curveball", async () => {
-        await appendMessage({
-          negotiationId,
-          speaker: "system",
-          supplierId: constrainedId,
-          body:
-            `Curveball: ${persona.name} can only fulfil ${fulfilmentPct}% of the order. ` +
-            "Re-evaluating from the current rounds without restarting.",
-        });
-      });
-
-      await step.run("reevaluate-after-capacity", async () => {
-        const detail = await get(negotiationId);
-        if (!detail) throw new Error(`negotiation ${negotiationId} not found during re-evaluation`);
-
-        const latestSupplier = new Map<string, Offer>();
-        for (const row of [...detail.offers].sort((a, b) => a.seq - b.seq)) {
-          if (row.speaker === "supplier") latestSupplier.set(row.supplierId, row.offer);
+        // ── Round 1: Opening offers from all three suppliers ──────────────
+        const openings: Record<SupplierId, Offer> = {} as Record<SupplierId, Offer>;
+        for (const supplierId of SUPPLIERS) {
+          const offer = await step.run(`round-1-supplier-${supplierId}-agent`, async () =>
+            runOrMarkFailed(negotiationId, () =>
+              runSupplierTurn({
+                supplierId,
+                baseline: loaded.baseline,
+                currency: loaded.currency,
+                round: 1,
+                capacityPct: loaded.supplierCapacities[supplierId] ?? 100,
+                prompt: "Submit your opening offer for these baseline lines, reflecting your commercial strengths.",
+              }),
+            ),
+          );
+          await step.run(`round-1-supplier-${supplierId}-persist`, async () => {
+            await appendOffer({
+              negotiationId,
+              supplierId,
+              speaker: "supplier",
+              round: 1,
+              offer,
+              message: offer.message ?? `${getPersona(supplierId).name} opening offer`,
+            });
+          });
+          openings[supplierId] = offer;
         }
 
-        const candidates: ScoreCandidate[] = [];
-        for (const id of SUPPLIERS) {
-          const offer = latestSupplier.get(id);
-          if (!offer) continue;
-          candidates.push({
-            offer,
-            quality: getPersona(id).quality,
-            fulfilmentPct: id === constrainedId ? fulfilmentPct : 100,
+        const openingList = SUPPLIERS.map((id) => openings[id]);
+
+        // ── Round 1: Bilateral Brand Agent counter-offer to EACH supplier ──
+        const brandCounters: Record<SupplierId, Offer> = {} as Record<SupplierId, Offer>;
+        for (const supplierId of SUPPLIERS) {
+          const persona = getPersona(supplierId);
+          const counter = await step.run(`round-1-brand-counter-${supplierId}-agent`, async () =>
+            runOrMarkFailed(negotiationId, () =>
+              runBrandTurn({
+                baseline: loaded.baseline,
+                guidanceNote: loaded.guidanceNote,
+                supplierOffer: openings[supplierId],
+                allSupplierOffers: openingList,
+                supplierCapacities: loaded.supplierCapacities,
+                currency: loaded.currency,
+                round: 1,
+                prompt:
+                  `Submit a bilateral counter-offer to ${persona.name} (${supplierId}). ` +
+                  "Use your knowledge of all three suppliers' quality ratings and offers without exposing confidential terms from competitors. Honour the buyer's guidance note and hard constraints.",
+              }),
+            ),
+          );
+          await step.run(`round-1-brand-counter-${supplierId}-persist`, async () => {
+            await appendOffer({
+              negotiationId,
+              supplierId,
+              speaker: "brand",
+              round: 1,
+              offer: counter,
+              message: counter.message ?? `Brand counter-offer to ${persona.name}`,
+            });
+          });
+          brandCounters[supplierId] = counter;
+        }
+
+        // ── Curveball window: durable wait without restarting Round 1 ─────
+        const capacityEvent = await step.waitForEvent("wait-capacity-change", {
+          event: "negotiation/capacity-changed",
+          timeout: "10m",
+          if: "event.data.negotiationId == async.data.negotiationId",
+        });
+
+        let capacities: Record<string, number> = { ...loaded.supplierCapacities };
+        let curveballInfo: { supplierId: SupplierId; fulfilmentPct: number } | null = null;
+        const round2BrandCounters: Partial<Record<SupplierId, Offer>> = {};
+
+        if (capacityEvent) {
+          const data = (capacityEvent.data ?? {}) as CapacityChangeData;
+          if (data.action === "continue") {
+            await step.run("record-continue-without-capacity-change", async () => {
+              await appendMessage({
+                negotiationId,
+                speaker: "system",
+                body: "Continuing directly to Round 2 without supplier capacity changes.",
+              });
+            });
+          } else {
+            const constrainedId = asSupplierId(String(data.supplierId ?? ""));
+            const fulfilmentPct = Math.min(100, Math.max(0, Number(data.fulfilmentPct ?? 0)));
+            const persona = getPersona(constrainedId);
+            curveballInfo = { supplierId: constrainedId, fulfilmentPct };
+
+            capacities = await step.run("record-capacity-curveball", async () => {
+              const updated = await updateSupplierCapacity(negotiationId, constrainedId, fulfilmentPct);
+              await appendMessage({
+                negotiationId,
+                speaker: "system",
+                supplierId: constrainedId,
+                body:
+                  `Curveball: ${persona.name} can only fulfil ${fulfilmentPct}% of the order. ` +
+                  "Preserving Round 1 and re-evaluating strategy without restarting.",
+              });
+              return updated;
+            });
+
+            const remainingPct = Math.max(0, 100 - fulfilmentPct);
+            await step.run("reevaluate-after-capacity", async () => {
+              const detail = await get(negotiationId);
+              if (!detail) throw new Error(`negotiation ${negotiationId} not found during re-evaluation`);
+
+              const latest = latestSupplierOffers(detail.offers);
+              const interim = buildFinalRecommendation({
+                negotiationId,
+                version: (detail.recommendationVersion ?? 0) + 1,
+                baseline: loaded.baseline,
+                guidanceNote: loaded.guidanceNote,
+                currency: loaded.currency,
+                latestOffers: latest,
+                supplierCapacities: capacities,
+              });
+
+              const strategySummary =
+                interim.status === "feasible"
+                  ? interim.awards.map((a) => `${a.sharePct}% ${a.supplierName}`).join(" + ")
+                  : `No feasible award yet (${interim.violations.join(" ")})`;
+
+              await appendMessage({
+                negotiationId,
+                speaker: "system",
+                body:
+                  `Strategy re-evaluation after capacity change: ${persona.name} capped at ${fulfilmentPct}% ` +
+                  `(${remainingPct}% remaining volume). Interim best package: ${strategySummary}. ` +
+                  "Brand Agent is adapting bilateral negotiation strategy for Round 2.",
+              });
+            });
+
+            // ── Round 2 Adaptive Brand Agent counters after capacity change ──
+            for (const supplierId of SUPPLIERS) {
+              const targetPersona = getPersona(supplierId);
+              const isConstrained = supplierId === constrainedId;
+              const adaptivePrompt = isConstrained
+                ? `Capacity update: ${targetPersona.name} (${supplierId}) can now fulfil at most ${fulfilmentPct}% of the order. Adapt your counter-offer specifically for a ${fulfilmentPct}% allocation (set fulfilmentPct to ${fulfilmentPct}), pushing for sharper pricing and lead-time reliability while preserving Round 1 context.`
+                : `Capacity update: another supplier can now cover at most ${fulfilmentPct}%, opening ${remainingPct}% of remaining order volume (or a full 100% sole award if terms are competitive). Adapt your bilateral counter-offer to ${targetPersona.name} (${supplierId}) to negotiate this remaining volume without leaking competitor confidential details.`;
+
+              const adaptedCounter = await step.run(`round-2-brand-counter-${supplierId}-agent`, async () =>
+                runOrMarkFailed(negotiationId, () =>
+                  runBrandTurn({
+                    baseline: loaded.baseline,
+                    guidanceNote: loaded.guidanceNote,
+                    supplierOffer: openings[supplierId],
+                    allSupplierOffers: openingList,
+                    supplierCapacities: capacities,
+                    remainingDemandPct: remainingPct,
+                    currency: loaded.currency,
+                    round: 2,
+                    prompt: adaptivePrompt,
+                  }),
+                ),
+              );
+
+              await step.run(`round-2-brand-counter-${supplierId}-persist`, async () => {
+                await appendOffer({
+                  negotiationId,
+                  supplierId,
+                  speaker: "brand",
+                  round: 2,
+                  offer: adaptedCounter,
+                  message: adaptedCounter.message ?? `Brand adaptive Round 2 counter-offer to ${targetPersona.name}`,
+                });
+              });
+              round2BrandCounters[supplierId] = adaptedCounter;
+            }
+          }
+        }
+
+        // ── Round 2: Adaptive bilateral revised offers from all 3 suppliers ─
+        for (const supplierId of SUPPLIERS) {
+          const persona = getPersona(supplierId);
+          const capPct = capacities[supplierId] ?? 100;
+          const isConstrained = curveballInfo?.supplierId === supplierId;
+          const remainingPct = curveballInfo ? Math.max(0, 100 - curveballInfo.fulfilmentPct) : 0;
+          const activeBrandCounter = round2BrandCounters[supplierId] ?? brandCounters[supplierId];
+
+          const round2Prompt = isConstrained
+            ? `Your available capacity is now ${capPct}% of the order. Submit your revised offer for up to ${capPct}% fulfilment (set fulfilmentPct to ${capPct}) responding to the brand's updated counter-offer with commercial concessions to secure this allocation.`
+            : curveballInfo
+              ? `Another supplier's capacity is constrained, opening up ${remainingPct}% of remaining order volume (or full 100% award if your terms are compelling). Review the brand's updated counter-offer and submit your revised offer to win this volume.`
+              : "Review the brand's counter-offer and submit your revised offer with realistic commercial concessions to win the deal.";
+
+          const revised = await step.run(`round-2-supplier-${supplierId}-agent`, async () =>
+            runOrMarkFailed(negotiationId, () =>
+              runSupplierTurn({
+                supplierId,
+                baseline: loaded.baseline,
+                currency: loaded.currency,
+                round: 2,
+                capacityPct: capPct,
+                previousOffer: openings[supplierId],
+                brandCounter: activeBrandCounter,
+                prompt: round2Prompt,
+              }),
+            ),
+          );
+
+          await step.run(`round-2-supplier-${supplierId}-persist`, async () => {
+            await appendOffer({
+              negotiationId,
+              supplierId,
+              speaker: "supplier",
+              round: 2,
+              offer: revised,
+              message: revised.message ?? `${persona.name} revised offer`,
+            });
           });
         }
 
-        const recommendation = recommend({
-          guidanceNote: loaded.guidanceNote,
-          candidates,
+        // ── Final deterministic recommendation + grounded explanation ─────
+        const finalized = await step.run("finalize-recommendation", async () => {
+          const detail = await get(negotiationId);
+          if (!detail) throw new Error(`negotiation ${negotiationId} not found during finalization`);
+
+          const latest = latestSupplierOffers(detail.offers);
+          const persistedCapacities = detail.supplierCapacities ?? capacities;
+          const draft = buildFinalRecommendation({
+            negotiationId,
+            version: (detail.recommendationVersion ?? 0) + 1,
+            baseline: loaded.baseline,
+            guidanceNote: loaded.guidanceNote,
+            currency: loaded.currency,
+            latestOffers: latest,
+            supplierCapacities: persistedCapacities,
+          });
+
+          const explanation = await explainRecommendation({
+            guidanceNote: loaded.guidanceNote,
+            recommendation: draft,
+          });
+
+          const saved = await saveFinalRecommendation(negotiationId, {
+            ...draft,
+            reasoning: explanation,
+          });
+
+          const awardSummary =
+            saved.status === "feasible"
+              ? saved.awards.map((a) => `${a.sharePct}% ${a.supplierName}`).join(" + ")
+              : `No feasible award (${saved.violations.join(" ")})`;
+
+          await appendMessage({
+            negotiationId,
+            speaker: "brand",
+            body: saved.reasoning,
+          });
+
+          await setStatus(negotiationId, "completed");
+          await appendMessage({
+            negotiationId,
+            speaker: "system",
+            body:
+              saved.status === "feasible"
+                ? `Negotiation complete. Final recommendation: ${saved.kind} award (${awardSummary}).`
+                : `Negotiation complete with no feasible award. ${saved.violations.join(" ")}`,
+          });
+
+          return {
+            recommendationId: saved.recommendationId,
+            version: saved.version,
+            status: saved.status,
+            kind: saved.kind,
+            awards: saved.awards.map((a) => ({ supplierId: a.supplierId, sharePct: a.sharePct })),
+          };
         });
-        const explanation = await explainRecommendation({
-          guidanceNote: loaded.guidanceNote,
-          recommendation,
-        });
 
-        const awardSummary = recommendation.awards.map((a) => `${a.sharePct}% ${getPersona(asSupplierId(a.supplierId)).name}`).join(" + ");
-        await appendMessage({
-          negotiationId,
-          speaker: "system",
-          supplierId: constrainedId,
-          body:
-            `What changed: ${recommendation.kind} award` +
-            (awardSummary ? ` (${awardSummary})` : "") +
-            `. Fulfilment for ${persona.name} set to ${fulfilmentPct}%.`,
-        });
-        await appendMessage({
-          negotiationId,
-          speaker: "brand",
-          supplierId: constrainedId,
-          body: explanation,
-        });
-
-        return {
-          kind: recommendation.kind,
-          awards: recommendation.awards.map((a) => ({ supplierId: a.supplierId, sharePct: a.sharePct })),
-        };
-      });
-    }
-
-    const concession = await step.run(`round-2-supplier-${counterSupplierId}-agent`, async () =>
-      runSupplierTurn({
-        supplierId: counterSupplierId,
-        baseline: loaded.baseline,
-        prompt: `The brand countered:\n${JSON.stringify(brandCounter)}\nSubmit your revised offer.`,
-      }),
-    );
-    await step.run(`round-2-supplier-${counterSupplierId}-persist`, async () => {
-      await appendOffer({
-        negotiationId,
-        supplierId: concession.supplierId,
-        speaker: "supplier",
-        round: 2,
-        offer: concession,
-        message: concession.message ?? `${concession.supplierId} revised offer`,
-      });
-    });
-
-    await step.run("mark-completed", async () => {
-      await setStatus(negotiationId, "completed");
-      await appendMessage({
-        negotiationId,
-        speaker: "system",
-        body: "Negotiation rounds complete. Review the transcript and best offer.",
-      });
-    });
-
-    return { ok: true, negotiationId, status: "completed" as const };
+        return { ok: true, negotiationId, status: "completed" as const, recommendation: finalized };
     }),
 );

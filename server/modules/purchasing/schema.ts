@@ -39,6 +39,10 @@ export const purchaseOrders = purchasingSchema.table(
     total: numeric("total", { precision: 14, scale: 2, mode: "number" }).notNull(),
     /** Percentage: numeric(5, 2) with mode "number". */
     sharePct: numeric("share_pct", { precision: 5, scale: 2, mode: "number" }).notNull().default(100),
+    /** ISO currency propagated from quotation → negotiation → PO without silent conversion. */
+    currency: text("currency").notNull().default("USD"),
+    /** Links the PO back to the exact approved FinalRecommendation id. */
+    recommendationId: text("recommendation_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -78,4 +82,19 @@ export const poOutbox = purchasingSchema.table(
     sentAt: timestamp("sent_at", { withTimezone: true }),
   },
   (t) => [index("po_outbox_purchase_order_idx").on(t.purchaseOrderId)],
+);
+
+/** Idempotent consumer log so downstream po/created retries never duplicate commercial effects. */
+export const poProcessedEvents = purchasingSchema.table(
+  "po_processed_events",
+  {
+    eventKey: text("event_key").primaryKey(),
+    purchaseOrderId: text("purchase_order_id")
+      .notNull()
+      .references(() => purchaseOrders.id),
+    /** Suppliers module id — no FK: modules never reference another module's tables (ADR-008). */
+    supplierId: text("supplier_id").notNull(),
+    processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("po_processed_events_po_idx").on(t.purchaseOrderId)],
 );

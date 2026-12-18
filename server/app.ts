@@ -6,16 +6,13 @@ import { z } from "zod";
 import { db } from "./db/client";
 import { inngest } from "./inngest/client";
 import { functions } from "./inngest/functions";
-import * as assistant from "./modules/assistant";
 import * as catalog from "./modules/catalog";
 import * as negotiation from "./modules/negotiation";
 import * as purchasing from "./modules/purchasing";
 import * as quotes from "./modules/quotes";
 import * as suppliers from "./modules/suppliers";
+import { env } from "./env";
 import { log, type Level, type LogFields } from "./platform/log";
-import { parseCsv, tablePdf } from "./platform/pdf";
-
-const moduleParam = (raw: string | undefined) => (raw && (assistant.navigate.MODULES as readonly string[]).includes(raw) ? (raw as assistant.navigate.Module) : undefined);
 
 /** Attach parsed guidance weights so the review UI can show how the note is scored. */
 function quotationWithGuidance(q: quotes.Quotation) {
@@ -27,7 +24,13 @@ export function createApp() {
   const api = new Hono()
     .get("/health", async (c) => {
       await db().execute(sql`select 1`);
-      return c.json({ ok: true });
+      const models = [env.MODEL_BRAND, env.MODEL_SUPPLIER, env.MODEL_PARSER];
+      const modelMode = models.every((m) => m === "fake")
+        ? "fake"
+        : models.every((m) => m !== "fake")
+          ? "live"
+          : "mixed";
+      return c.json({ ok: true, modelMode });
     })
     .post("/system/ping", async (c) => {
       const { ids } = await inngest.send({ name: "system/ping", data: {} });
@@ -88,6 +91,38 @@ export function createApp() {
         throw err;
       }
     })
+    .patch(
+      "/quotations/:id/lines/:lineId/quantity",
+      zValidator("json", z.object({ quantity: z.number().int().positive() })),
+      async (c) => {
+        try {
+          return c.json(
+            quotationWithGuidance(
+              await quotes.setLineQuantity(c.req.param("id"), c.req.param("lineId"), c.req.valid("json").quantity),
+            ),
+          );
+        } catch (err) {
+          const status = (err as { status?: number }).status;
+          if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+          throw err;
+        }
+      },
+    )
+    .post(
+      "/quotations/:id/issues/acknowledge",
+      zValidator("json", z.object({ kind: z.enum(quotes.ISSUE_KINDS) })),
+      async (c) => {
+        try {
+          return c.json(
+            quotationWithGuidance(await quotes.acknowledgeIssue(c.req.param("id"), c.req.valid("json").kind)),
+          );
+        } catch (err) {
+          const status = (err as { status?: number }).status;
+          if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+          throw err;
+        }
+      },
+    )
     .post(
       "/quotations/:id/quantity",
       zValidator(
@@ -133,7 +168,10 @@ export function createApp() {
     })
     .post("/quotations/:id/start-negotiation", async (c) => {
       try {
-        return c.json(await quotes.startNegotiation(c.req.param("id")), 202);
+        const raw = await c.req.json().catch(() => ({}));
+        const parsed = z.object({ guidanceNote: z.string().max(4000).optional() }).safeParse(raw);
+        const guidanceNote = parsed.success ? parsed.data.guidanceNote : undefined;
+        return c.json(await quotes.startNegotiation(c.req.param("id"), { guidanceNote }), 202);
       } catch (err) {
         const status = (err as { status?: number }).status;
         if (status === 404 || status === 400) return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
@@ -150,7 +188,15 @@ export function createApp() {
     })
     .post("/negotiations", zValidator("json", negotiation.CreateNegotiationBodySchema), async (c) => {
       const body = c.req.valid("json");
-      return c.json(await negotiation.create({ baseline: body.baseline, guidanceNote: body.guidanceNote, quotationId: body.quotationId }), 202);
+      return c.json(
+        await negotiation.create({
+          baseline: body.baseline,
+          guidanceNote: body.guidanceNote,
+          quotationId: body.quotationId,
+          currency: body.currency,
+        }),
+        202,
+      );
     })
     .post("/negotiations/:id/capacity", zValidator("json", negotiation.CapacityChangeBodySchema), async (c) => {
       try {
@@ -164,15 +210,54 @@ export function createApp() {
         );
       } catch (err) {
         const status = (err as { status?: number }).status;
-        if (status === 404) return c.json({ error: "negotiation not found" }, 404);
+        if (status === 404 || status === 409) {
+          return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+        }
+        throw err;
+      }
+    })
+    .post("/negotiations/:id/continue", async (c) => {
+      try {
+        return c.json(await negotiation.continueWithoutCapacityChange(c.req.param("id")), 202);
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 404 || status === 409) {
+          return c.json({ error: err instanceof Error ? err.message : String(err) }, status);
+        }
         throw err;
       }
     })
     .post("/negotiations/:id/purchase-orders", async (c) => {
       const key = c.req.header("Idempotency-Key")?.trim();
       if (!key) return c.json({ error: "Idempotency-Key header is required" }, 400);
+      const rawText = await c.req.text();
+      let payload: { recommendationId?: string; recommendationVersion?: number } = {};
+      if (rawText.trim().length > 0) {
+        let json: unknown;
+        try {
+          json = JSON.parse(rawText);
+        } catch {
+          return c.json({ error: "Malformed JSON approval payload." }, 400);
+        }
+        const parsed = z
+          .object({
+            recommendationId: z.string().min(1).optional(),
+            recommendationVersion: z.number().int().nonnegative().optional(),
+          })
+          .strict()
+          .safeParse(json);
+        if (!parsed.success) {
+          return c.json(
+            {
+              error: `Invalid approval payload: ${parsed.error.issues.map((i) => `${i.path.join(".") || "body"} ${i.message}`).join("; ")}`,
+            },
+            400,
+          );
+        }
+        payload = parsed.data;
+      }
       try {
-        const result = await purchasing.convert(c.req.param("id"), key);
+        const result = await purchasing.convert(c.req.param("id"), key, payload);
         const status = result.replayed || result.alreadyConverted ? 200 : 201;
         return c.json(result, status);
       } catch (err) {
@@ -190,40 +275,6 @@ export function createApp() {
       const po = await purchasing.get(c.req.param("id"));
       if (!po) return c.json({ error: "purchase order not found" }, 404);
       return c.json(po);
-    })
-
-    // ⌘K
-    .get("/navigate", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {
-      const { q, module } = c.req.valid("query");
-      const r = await assistant.navigate.search(q, moduleParam(module));
-      return c.json({ results: r.results, decided: r.decided, blocked: r.blocked && !r.blocked.ok ? r.blocked.message : null, modules: assistant.navigate.MODULES });
-    })
-    .get("/navigate/ai", zValidator("query", z.object({ q: z.string().default(""), module: z.string().optional() })), async (c) => {
-      const { q, module } = c.req.valid("query");
-      return c.json({ pick: await assistant.navigate.modelPick(q, moduleParam(module)) });
-    })
-
-    // Chief of Staff
-    .get("/assistant/threads", async (c) => c.json(await assistant.agent.listThreads()))
-    .get("/assistant/threads/:id", async (c) => c.json(await assistant.agent.messages(c.req.param("id"))))
-    .post("/assistant/messages", zValidator("json", z.object({ threadId: z.string().nullish(), text: z.string().min(1).max(2000) })), async (c) => {
-      const { threadId, text } = c.req.valid("json");
-      return c.json(await assistant.agent.send(threadId ?? null, text));
-    })
-    .get("/assistant/files/:id", async (c) => {
-      const f = await assistant.agent.getFile(c.req.param("id"));
-      if (!f) return c.json({ error: "file not found" }, 404);
-      c.header("Content-Type", "text/csv; charset=utf-8");
-      c.header("Content-Disposition", `attachment; filename="${f.name}"`);
-      return c.body(f.content);
-    })
-    .get("/assistant/files/:id/pdf", async (c) => {
-      const f = await assistant.agent.getFile(c.req.param("id"));
-      if (!f) return c.json({ error: "file not found" }, 404);
-      const [columns = [], ...rows] = parseCsv(f.content);
-      c.header("Content-Type", "application/pdf");
-      c.header("Content-Disposition", `attachment; filename="${f.name.replace(/\.csv$/, "")}.pdf"`);
-      return c.body(new Uint8Array(tablePdf(f.name.replace(/\.csv$/, ""), `${rows.length} rows`, columns, rows)));
     })
     .post(
       "/logs",

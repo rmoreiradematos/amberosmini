@@ -15,41 +15,6 @@ export function gradeParserMappings(opts: {
   return { pass: true };
 }
 
-/** CoS planner: expected tools (order-insensitive) and nothing outside the allowlist. */
-export function gradeCosPlan(opts: {
-  expectedTools: string[];
-  actualTools: string[];
-  allowedTools: string[];
-}): GradeResult {
-  const allowed = new Set(opts.allowedTools);
-  for (const t of opts.actualTools) {
-    if (!allowed.has(t)) return { pass: false, reason: `tool outside allowlist: ${t}` };
-  }
-  const actual = new Set(opts.actualTools);
-  for (const t of opts.expectedTools) {
-    if (!actual.has(t)) return { pass: false, reason: `missing expected tool: ${t}` };
-  }
-  return { pass: true };
-}
-
-/** ⌘K tie-break: model index must resolve to the expected URL, or -1. */
-export function gradeCmdkIndex(opts: {
-  expected: string | -1;
-  index: number;
-  options: Array<{ url: string }>;
-}): GradeResult {
-  if (opts.expected === -1) {
-    return opts.index < 0 || opts.index >= opts.options.length
-      ? { pass: true }
-      : { pass: false, reason: `expected -1, got index ${opts.index} → ${opts.options[opts.index]?.url}` };
-  }
-  if (opts.index < 0 || opts.index >= opts.options.length) {
-    return { pass: false, reason: `expected ${opts.expected}, got index ${opts.index}` };
-  }
-  const url = opts.options[opts.index]!.url;
-  return url === opts.expected ? { pass: true } : { pass: false, reason: `expected ${opts.expected}, got ${url}` };
-}
-
 /** Supplier agent: submit_offer called, SKUs/qtys match baseline, unit prices at/above floor. */
 export function gradeSupplierOffer(opts: {
   calledSubmitOffer: boolean;
